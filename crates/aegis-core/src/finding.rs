@@ -58,13 +58,17 @@ pub enum Target {
     ScheduledTask { path: String },
     RunValue { hive: String, key: String, name: String },
     Process { pid: u32, name: String, exe: Option<PathBuf>, start_time: u64 },
+    /// 核心驅動。只回報不自動隔離：停用驅動需要系統管理員，處理不當會無法開機。
+    Driver { path: PathBuf, service: Option<String> },
 }
 
 impl Target {
     /// 用來比對允許清單的字串。
     pub fn display_path(&self) -> String {
         match self {
-            Target::File { path } | Target::Directory { path } => path.display().to_string(),
+            Target::File { path } | Target::Directory { path } | Target::Driver { path, .. } => {
+                path.display().to_string()
+            }
             Target::ScheduledTask { path } => path.clone(),
             Target::RunValue { hive, key, name } => format!("{hive}\\{key}\\{name}"),
             Target::Process { pid, name, exe, .. } => match exe {
@@ -81,6 +85,7 @@ impl Target {
             Target::ScheduledTask { .. } => "排程",
             Target::RunValue { .. } => "Run 機碼",
             Target::Process { .. } => "程序",
+            Target::Driver { .. } => "驅動",
         }
     }
 }

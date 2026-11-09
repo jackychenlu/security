@@ -1,7 +1,12 @@
 //! 檔案系統掃描：YARA、已知雜湊、路徑 IOC，以及 detection-heuristics.md 的 F／S 類目錄規則。
 
 use crate::env::{ScanEnv, is_within, is_within_or_eq, norm, strip_prefix_ci};
+use crate::cache::{FileKey, ScanCache, path_id};
+use crate::feeds::DriverFeed;
+use crate::scan::drivers::{MAX_DRIVER_SIZE, match_driver};
+use std::sync::Arc;
 use crate::finding::{Finding, Severity, Target};
+use crate::progress::{ScanProgress, Stage};
 use crate::rules::{RuleSet, yara_severity};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
@@ -35,50 +40,89 @@ pub struct FileScanOptions {
     pub full: bool,
     /// 超過這個大小的檔案不跑 YARA（零填充檢查仍會做）。
     pub max_yara_size: u64,
+    /// 有資料時，使用者可寫入位置的 .sys 會比對 LOLDrivers（BYOVD 攻擊前常先把驅動放在 Temp）。
+    pub drivers: Option<Arc<DriverFeed>>,
 }
 
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct FileScanStats {
     pub files_seen: u64,
+    pub files_cached: u64,
     pub yara_scanned: u64,
     pub hashed: u64,
     pub errors: u64,
+    pub cancelled: bool,
 }
 
-pub fn scan_files(rules: &RuleSet, env: &ScanEnv, opts: &FileScanOptions) -> (Vec<Finding>, FileScanStats) {
+/// 單一檔案的結果：(命中, 可寫入快取的乾淨鍵)。
+type FileResult = (Vec<Finding>, Option<(u64, FileKey)>);
+
+struct Ctx<'a> {
+    rules: &'a RuleSet,
+    env: &'a ScanEnv,
+    opts: &'a FileScanOptions,
+    yara_scanned: AtomicU64,
+    hashed: AtomicU64,
+    errors: AtomicU64,
+}
+
+/// 掃描檔案。`cache` 為 None 時不使用快取；有傳入時會略過乾淨且未變動的檔案，
+/// 並回傳這次掃描後的新快取（取消時回傳 None，避免存下不完整的結果）。
+pub fn scan_files(
+    rules: &RuleSet,
+    env: &ScanEnv,
+    opts: &FileScanOptions,
+    progress: &ScanProgress,
+    cache: Option<&ScanCache>,
+) -> (Vec<Finding>, FileScanStats, Option<ScanCache>) {
     let mut findings = Vec::new();
-    let mut files: Vec<(PathBuf, u64)> = Vec::new();
-    let errors = AtomicU64::new(0);
+    let mut files: Vec<(PathBuf, FileKey)> = Vec::new();
+    let ctx = Ctx {
+        rules,
+        env,
+        opts,
+        yara_scanned: AtomicU64::new(0),
+        hashed: AtomicU64::new(0),
+        errors: AtomicU64::new(0),
+    };
     let quarantine = env.quarantine_root.as_path();
 
-    for root in &opts.roots {
+    progress.set_stage(Stage::Enumerating);
+    'roots: for root in &opts.roots {
         let walker = WalkDir::new(root).follow_links(false).into_iter().filter_entry(|e| {
             !(e.file_type().is_dir() && should_skip_dir(e, quarantine))
         });
         for entry in walker {
+            if progress.is_cancelled() {
+                break 'roots;
+            }
             let entry = match entry {
                 Ok(e) => e,
                 Err(_) => {
-                    errors.fetch_add(1, Ordering::Relaxed);
+                    ctx.errors.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
             };
             if entry.file_type().is_dir() {
+                progress.set_current(&entry.path().to_string_lossy());
                 check_directory(entry.path(), rules, env, &mut findings);
             } else if entry.file_type().is_file() {
-                match entry.metadata() {
-                    Ok(m) => files.push((entry.into_path(), m.len())),
-                    Err(_) => {
-                        errors.fetch_add(1, Ordering::Relaxed);
+                match entry.metadata().ok().and_then(|m| FileKey::from_metadata(&m)) {
+                    Some(k) => {
+                        files.push((entry.into_path(), k));
+                        progress.files_total.fetch_add(1, Ordering::Relaxed);
+                    }
+                    None => {
+                        ctx.errors.fetch_add(1, Ordering::Relaxed);
                     }
                 }
             }
         }
     }
+    progress.findings.fetch_add(findings.len() as u64, Ordering::Relaxed);
 
-    let yara_scanned = AtomicU64::new(0);
-    let hashed = AtomicU64::new(0);
-    let file_findings: Vec<Finding> = files
+    progress.set_stage(Stage::ScanningFiles);
+    let results: Vec<FileResult> = files
         .par_iter()
         .map_init(
             || {
@@ -86,21 +130,50 @@ pub fn scan_files(rules: &RuleSet, env: &ScanEnv, opts: &FileScanOptions) -> (Ve
                 s.set_timeout(Duration::from_secs(30));
                 s
             },
-            |scanner, (path, size)| {
-                scan_file(path, *size, scanner, rules, env, opts, &yara_scanned, &hashed, &errors)
+            |scanner, (path, key)| {
+                if progress.is_cancelled() {
+                    return (Vec::new(), None);
+                }
+                let id = path_id(&path.to_string_lossy().to_lowercase());
+                // 驅動檔不走快取：情資每天更新，昨天乾淨的驅動今天可能已被列入
+                let driver_file = opts.drivers.is_some() && is_sys(path);
+                if !driver_file && cache.is_some_and(|c| c.is_clean(id, *key)) {
+                    progress.files_cached.fetch_add(1, Ordering::Relaxed);
+                    progress.files_done.fetch_add(1, Ordering::Relaxed);
+                    return (Vec::new(), Some((id, *key)));
+                }
+                progress.set_current(&path.to_string_lossy());
+                let (found, ok) = scan_file(path, key.size, scanner, &ctx);
+                progress.files_done.fetch_add(1, Ordering::Relaxed);
+                progress.findings.fetch_add(found.len() as u64, Ordering::Relaxed);
+                let clean = (ok && found.is_empty()).then_some((id, *key));
+                (found, clean)
             },
         )
-        .flatten()
         .collect();
-    findings.extend(file_findings);
+
+    let cancelled = progress.is_cancelled();
+    let mut clean_keys = Vec::with_capacity(results.len());
+    for (f, c) in results {
+        findings.extend(f);
+        if let Some(c) = c {
+            clean_keys.push(c);
+        }
+    }
+    let new_cache = match (cache, cancelled) {
+        (Some(c), false) => Some(c.rebuilt(clean_keys)),
+        _ => None,
+    };
 
     let stats = FileScanStats {
         files_seen: files.len() as u64,
-        yara_scanned: yara_scanned.into_inner(),
-        hashed: hashed.into_inner(),
-        errors: errors.into_inner(),
+        files_cached: progress.files_cached.load(Ordering::Relaxed),
+        yara_scanned: ctx.yara_scanned.into_inner(),
+        hashed: ctx.hashed.into_inner(),
+        errors: ctx.errors.into_inner(),
+        cancelled,
     };
-    (findings, stats)
+    (findings, stats, new_cache)
 }
 
 fn should_skip_dir(e: &DirEntry, quarantine: &Path) -> bool {
@@ -108,18 +181,10 @@ fn should_skip_dir(e: &DirEntry, quarantine: &Path) -> bool {
     SKIP_DIR_NAMES.contains(&name.as_str()) || is_within_or_eq(e.path(), quarantine)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn scan_file(
-    path: &Path,
-    size: u64,
-    scanner: &mut yara_x::Scanner<'_>,
-    rules: &RuleSet,
-    env: &ScanEnv,
-    opts: &FileScanOptions,
-    yara_scanned: &AtomicU64,
-    hashed: &AtomicU64,
-    errors: &AtomicU64,
-) -> Vec<Finding> {
+/// 回傳（命中, 是否完整掃描成功）。讀取失敗的檔案不寫入快取。
+fn scan_file(path: &Path, size: u64, scanner: &mut yara_x::Scanner<'_>, ctx: &Ctx<'_>) -> (Vec<Finding>, bool) {
+    let (rules, env, opts) = (ctx.rules, ctx.env, ctx.opts);
+    let mut ok = true;
     let mut out = Vec::new();
     let path_str = path.to_string_lossy();
     let file_target = || Target::File { path: path.to_path_buf() };
@@ -143,6 +208,34 @@ fn scan_file(
         out.push(f);
     }
 
+    if let Some(feed) = &opts.drivers
+        && is_sys(path)
+        && size <= MAX_DRIVER_SIZE
+    {
+        match fs::read(path) {
+            Ok(data) => {
+                ctx.hashed.fetch_add(1, Ordering::Relaxed);
+                if let Some(f) = match_driver(feed, &data, &file_target(), "") {
+                    out.push(f);
+                    // 只有真的在使用者可寫入的位置才加 D1；--path 掃 System32\drivers、Program Files 時不能把正常驅動升成高
+                    if crate::scan::drivers::user_writable(env, &path.to_string_lossy()) {
+                        out.push(Finding {
+                            rule: "D1".into(),
+                            subject: None,
+                            severity: Severity::Medium,
+                            target: file_target(),
+                            detail: "已知驅動被放在使用者可寫入的位置，常見於 BYOVD 攻擊載入前的暫存".into(),
+                        });
+                    }
+                }
+            }
+            Err(_) => {
+                ctx.errors.fetch_add(1, Ordering::Relaxed);
+                ok = false;
+            }
+        }
+    }
+
     let padded = size > 50 * MB && is_zero_padded(path, size).unwrap_or(false);
     if padded {
         out.push(Finding {
@@ -162,7 +255,7 @@ fn scan_file(
     if hash_wanted {
         match sha256_file(path) {
             Ok(h) => {
-                hashed.fetch_add(1, Ordering::Relaxed);
+                ctx.hashed.fetch_add(1, Ordering::Relaxed);
                 if let Some(k) = rules.hashes.get(&h) {
                     out.push(Finding {
                         rule: "ioc:sha256".into(),
@@ -174,7 +267,8 @@ fn scan_file(
                 }
             }
             Err(_) => {
-                errors.fetch_add(1, Ordering::Relaxed);
+                ctx.errors.fetch_add(1, Ordering::Relaxed);
+                ok = false;
             }
         }
     }
@@ -182,7 +276,7 @@ fn scan_file(
     if size <= opts.max_yara_size && (opts.full || padded || is_yara_candidate(path, size)) {
         match scanner.scan_file(path) {
             Ok(results) => {
-                yara_scanned.fetch_add(1, Ordering::Relaxed);
+                ctx.yara_scanned.fetch_add(1, Ordering::Relaxed);
                 let file_name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
                 for rule in results.matching_rules() {
                     if !filename_constraint_ok(&rule, &file_name) {
@@ -198,11 +292,12 @@ fn scan_file(
                 }
             }
             Err(_) => {
-                errors.fetch_add(1, Ordering::Relaxed);
+                ctx.errors.fetch_add(1, Ordering::Relaxed);
+                ok = false;
             }
         }
     }
-    out
+    (out, ok)
 }
 
 /// YARA 規則可用 `filename = "setup.py"` 限定只在特定檔名時算數。
@@ -227,6 +322,10 @@ fn is_yara_candidate(path: &Path, size: u64) -> bool {
     }
     // 副檔名被改過的 PE 檔
     size <= 32 * MB && has_mz_header(path)
+}
+
+fn is_sys(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sys"))
 }
 
 fn has_mz_header(path: &Path) -> bool {

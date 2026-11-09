@@ -4,6 +4,7 @@
 use aegis_core::env::ScanEnv;
 use aegis_core::finding::{Severity, Target};
 use aegis_core::quarantine::Quarantine;
+use aegis_core::progress::ScanProgress;
 use aegis_core::rules::RuleSet;
 use aegis_core::{ScanOptions, clean, run_scan};
 use std::fs;
@@ -28,6 +29,8 @@ impl Fixture {
             user_profile: user.clone(),
             system32: PathBuf::from(r"C:\Windows\System32"),
             quarantine_root: base.join("Quarantine"),
+            cache_path: base.join("scan-cache.bin"),
+            feeds_dir: base.join("feeds"),
             local_appdata: local,
         };
         for d in [&env.local_appdata, &env.appdata, &env.temp, &env.program_data] {
@@ -65,6 +68,9 @@ fn files_only(env: &ScanEnv) -> ScanOptions {
         files: true,
         persistence: false,
         processes: false,
+        drivers: false,
+        use_cache: false,
+        update_feeds: false,
     }
 }
 
@@ -96,7 +102,7 @@ fn detects_isolates_and_restores_fixture_infection() {
     fx.write(&env.local_appdata, r"SomeApp\settings.json", b"{}");
 
     let rules = RuleSet::load(&repo_root(), env).unwrap();
-    let report = run_scan(&rules, env, &files_only(env));
+    let report = run_scan(&rules, env, &files_only(env), &ScanProgress::new());
 
     let find = |t: &Target| report.verdicts.iter().find(|v| &v.target == t);
     let dir = |p: &Path| Target::Directory { path: p.to_path_buf() };
@@ -127,7 +133,7 @@ fn detects_isolates_and_restores_fixture_infection() {
     assert!(outcome.covered_by_parent >= 1, "WSF 應隨所在目錄一起隔離");
 
     // 複查：不應殘留高強度項目，隔離區本身也不應被掃到
-    let after = run_scan(&rules, env, &files_only(env));
+    let after = run_scan(&rules, env, &files_only(env), &ScanProgress::new());
     let left: Vec<_> = after.verdicts.iter().filter(|v| v.severity >= Severity::High).collect();
     assert!(left.is_empty(), "殘留：{left:?}");
 
@@ -153,7 +159,7 @@ fn setup_py_rule_only_counts_for_setup_py() {
     fx.write(&dl, r"g\setup.py", body);
 
     let rules = RuleSet::load(&repo_root(), env).unwrap();
-    let report = run_scan(&rules, env, &files_only(env));
+    let report = run_scan(&rules, env, &files_only(env), &ScanProgress::new());
     let hits: Vec<String> = report
         .verdicts
         .iter()
@@ -162,4 +168,75 @@ fn setup_py_rule_only_counts_for_setup_py() {
         .collect();
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert!(hits[0].ends_with("setup.py"));
+}
+
+#[test]
+fn cache_skips_unchanged_clean_files_and_rescans_changed_ones() {
+    let fx = Fixture::new("cache");
+    let env = &fx.env;
+    let dl = env.user_profile.join("Downloads");
+    for i in 0..20 {
+        fx.write(&dl, &format!("tool{i}.exe"), b"MZ harmless placeholder");
+    }
+    let rules = RuleSet::load(&repo_root(), env).unwrap();
+    // roots = None：掃 fixture 的預設範圍，快取才會寫入
+    let opts = ScanOptions { roots: None, persistence: false, processes: false, drivers: false, ..ScanOptions::default() };
+
+    let first = run_scan(&rules, env, &opts, &ScanProgress::new());
+    assert_eq!(first.file_stats.files_cached, 0);
+    assert!(env.cache_path.exists(), "第一次掃描後應寫入快取");
+
+    let second = run_scan(&rules, env, &opts, &ScanProgress::new());
+    assert_eq!(second.file_stats.files_cached, second.file_stats.files_seen, "未變動的乾淨檔案應全部略過");
+    assert_eq!(second.file_stats.yara_scanned, 0);
+
+    // 內容與大小改變的檔案要重掃，而且重掃時要抓到
+    fx.write(&dl, "tool3.exe", WSF_SIGNATURE_TEXT.as_bytes());
+    let third = run_scan(&rules, env, &opts, &ScanProgress::new());
+    assert_eq!(third.file_stats.files_cached, third.file_stats.files_seen - 1);
+    assert!(third.verdicts.iter().any(|v| v.target.display_path().ends_with("tool3.exe")));
+}
+
+#[test]
+fn cancelled_scan_stops_and_does_not_save_cache() {
+    let fx = Fixture::new("cancel");
+    let env = &fx.env;
+    fx.write(&env.user_profile.join("Downloads"), "a.exe", b"MZ");
+    let rules = RuleSet::load(&repo_root(), env).unwrap();
+    let opts = ScanOptions { roots: None, persistence: false, processes: false, drivers: false, ..ScanOptions::default() };
+    let progress = ScanProgress::new();
+    progress.cancel();
+    let report = run_scan(&rules, env, &opts, &progress);
+    assert_eq!(report.file_stats.files_seen, 0);
+    assert!(!env.cache_path.exists(), "取消的掃描不應寫入快取");
+}
+
+#[test]
+fn staged_known_driver_in_user_dir_is_high() {
+    use sha2::{Digest, Sha256};
+    let fx = Fixture::new("driver");
+    let env = &fx.env;
+    // 假驅動：只是一段文字，雜湊放進測試用的 LOLDrivers 存檔
+    let content = b"aegis driver fixture, not a driver";
+    let sys = fx.write(&env.temp, "stage/fixture_driver.sys", content);
+    let sha = hex::encode(Sha256::digest(content));
+    fs::create_dir_all(&env.feeds_dir).unwrap();
+    let feed = serde_json::json!({
+        "source": "test",
+        "fetched_unix": 0,
+        "entries": [{"id": "t1", "name": "fixture_driver.sys", "malicious": false, "verified": true,
+                     "sha256": [sha], "authentihash": []}]
+    });
+    fs::write(aegis_core::feeds::loldrivers_path(env), feed.to_string()).unwrap();
+
+    let rules = RuleSet::load(&repo_root(), env).unwrap();
+    let report = run_scan(&rules, env, &files_only(env), &ScanProgress::new());
+    let v = report
+        .verdicts
+        .iter()
+        .find(|v| v.target == Target::File { path: aegis_core::env::long_path(&sys) })
+        .expect("暫存在使用者目錄的已知驅動應被偵測");
+    assert_eq!(v.severity, Severity::High, "LOLDrivers 中強度加上位置應升為高");
+    assert!(v.findings.iter().any(|f| f.rule == "lol:vulnerable"));
+    assert!(v.findings.iter().any(|f| f.rule == "D1"));
 }
