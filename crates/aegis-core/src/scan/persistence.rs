@@ -61,6 +61,7 @@ pub fn check_task(t: &tasks::TaskInfo, rules: &RuleSet, env: &ScanEnv, out: &mut
     if let Some(src) = rules.task_names.get(&t.path.to_lowercase()) {
         out.push(Finding {
             rule: "ioc:task".into(),
+            subject: None,
             severity: Severity::Critical,
             target: target.clone(),
             detail: format!("已知惡意排程名稱（{src}）"),
@@ -73,6 +74,7 @@ pub fn check_task(t: &tasks::TaskInfo, rules: &RuleSet, env: &ScanEnv, out: &mut
         if script_host_with_user_script(&cmd_x, &args_x, env) {
             out.push(Finding {
                 rule: "S1".into(),
+                subject: Some(cmd_x.clone()),
                 severity: Severity::High,
                 target: target.clone(),
                 detail: format!("排程以腳本宿主執行使用者資料夾內的腳本：{full}"),
@@ -85,6 +87,7 @@ pub fn check_task(t: &tasks::TaskInfo, rules: &RuleSet, env: &ScanEnv, out: &mut
         {
             out.push(Finding {
                 rule: "S1-psenc".into(),
+                subject: Some(cmd_x.clone()),
                 severity: Severity::Medium,
                 target: target.clone(),
                 detail: format!("排程執行編碼過的 PowerShell：{full}"),
@@ -94,6 +97,7 @@ pub fn check_task(t: &tasks::TaskInfo, rules: &RuleSet, env: &ScanEnv, out: &mut
             if p.regex.is_match(&full) {
                 out.push(Finding {
                     rule: "ioc:path".into(),
+                    subject: Some(cmd_x.clone()),
                     severity: Severity::High,
                     target: target.clone(),
                     detail: format!("排程動作命中路徑 IOC：{}（{}）", p.note, p.source),
@@ -103,6 +107,7 @@ pub fn check_task(t: &tasks::TaskInfo, rules: &RuleSet, env: &ScanEnv, out: &mut
         if !t.path.to_lowercase().starts_with("\\microsoft\\") && env.is_user_writable(&cmd_x) {
             out.push(Finding {
                 rule: "S1-userdir".into(),
+                subject: Some(cmd_x.clone()),
                 severity: Severity::Low,
                 target: target.clone(),
                 detail: format!("排程執行使用者資料夾內的程式：{full}"),
@@ -122,6 +127,7 @@ fn check_run_keys(rules: &RuleSet, env: &ScanEnv, out: &mut Vec<Finding>) {
             if script_host_with_user_script(&cmd, &args, env) {
                 out.push(Finding {
                     rule: "R1".into(),
+                    subject: Some(cmd.clone()),
                     severity: Severity::High,
                     target: target.clone(),
                     detail: format!("Run 機碼以腳本宿主執行使用者資料夾內的腳本：{data_x}"),
@@ -130,6 +136,7 @@ fn check_run_keys(rules: &RuleSet, env: &ScanEnv, out: &mut Vec<Finding>) {
             if cmd.to_lowercase().starts_with(&env.temp.to_string_lossy().to_lowercase()) {
                 out.push(Finding {
                     rule: "R2".into(),
+                    subject: Some(cmd.clone()),
                     severity: Severity::Medium,
                     target: target.clone(),
                     detail: format!("Run 機碼指向暫存目錄：{data_x}"),
@@ -139,6 +146,7 @@ fn check_run_keys(rules: &RuleSet, env: &ScanEnv, out: &mut Vec<Finding>) {
                 if p.regex.is_match(&data_x) {
                     out.push(Finding {
                         rule: "ioc:path".into(),
+                        subject: Some(cmd.clone()),
                         severity: Severity::High,
                         target: target.clone(),
                         detail: format!("Run 機碼命中路徑 IOC：{}（{}）", p.note, p.source),
@@ -158,9 +166,10 @@ pub fn split_command(s: &str) -> (String, String) {
             None => (rest.to_string(), String::new()),
         }
     } else {
-        let lower = s.to_lowercase();
-        // 沒引號時以第一個 .exe 為界，路徑中可能有空白
-        match lower.find(".exe") {
+        // 沒引號時以第一個 .exe 為界，路徑中可能有空白。
+        // 直接在原字串的位元組上找：轉小寫會改變非 ASCII 字元的長度，位置會對不上。
+        let exe_at = s.as_bytes().windows(4).position(|w| w.eq_ignore_ascii_case(b".exe"));
+        match exe_at {
             Some(i) => (s[..i + 4].to_string(), s[i + 4..].trim().to_string()),
             None => match s.split_once(' ') {
                 Some((a, b)) => (a.to_string(), b.trim().to_string()),
@@ -183,6 +192,7 @@ fn check_startup_folders(env: &ScanEnv, out: &mut Vec<Finding>) {
             if STARTUP_SCRIPT_EXT.contains(&ext.as_str()) {
                 out.push(Finding {
                     rule: "ST1".into(),
+                    subject: None,
                     severity: Severity::Medium,
                     target: Target::File { path: p.clone() },
                     detail: "啟動資料夾內的腳本，每次登入都會執行".into(),
@@ -206,5 +216,7 @@ mod tests {
             split_command(r"C:\Windows\System32\wscript.exe //B C:\x\y.wsf"),
             (r"C:\Windows\System32\wscript.exe".into(), r"//B C:\x\y.wsf".into())
         );
+        // 小寫後長度會變的字元（İ 2 位元組 → 3 位元組）不能讓切割位置錯位或 panic
+        assert_eq!(split_command(r"C:\İİ\a.EXE x"), (r"C:\İİ\a.EXE".into(), "x".into()));
     }
 }

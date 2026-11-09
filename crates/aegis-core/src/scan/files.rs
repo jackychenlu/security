@@ -1,6 +1,6 @@
 //! 檔案系統掃描：YARA、已知雜湊、路徑 IOC，以及 detection-heuristics.md 的 F／S 類目錄規則。
 
-use crate::env::{ScanEnv, norm};
+use crate::env::{ScanEnv, is_within, is_within_or_eq, norm, strip_prefix_ci};
 use crate::finding::{Finding, Severity, Target};
 use crate::rules::{RuleSet, yara_severity};
 use rayon::prelude::*;
@@ -49,11 +49,11 @@ pub fn scan_files(rules: &RuleSet, env: &ScanEnv, opts: &FileScanOptions) -> (Ve
     let mut findings = Vec::new();
     let mut files: Vec<(PathBuf, u64)> = Vec::new();
     let errors = AtomicU64::new(0);
-    let quarantine = norm(&env.quarantine_root);
+    let quarantine = env.quarantine_root.as_path();
 
     for root in &opts.roots {
         let walker = WalkDir::new(root).follow_links(false).into_iter().filter_entry(|e| {
-            !(e.file_type().is_dir() && should_skip_dir(e, &quarantine))
+            !(e.file_type().is_dir() && should_skip_dir(e, quarantine))
         });
         for entry in walker {
             let entry = match entry {
@@ -103,9 +103,9 @@ pub fn scan_files(rules: &RuleSet, env: &ScanEnv, opts: &FileScanOptions) -> (Ve
     (findings, stats)
 }
 
-fn should_skip_dir(e: &DirEntry, quarantine: &str) -> bool {
+fn should_skip_dir(e: &DirEntry, quarantine: &Path) -> bool {
     let name = e.file_name().to_string_lossy().to_lowercase();
-    SKIP_DIR_NAMES.contains(&name.as_str()) || norm(e.path()).starts_with(quarantine)
+    SKIP_DIR_NAMES.contains(&name.as_str()) || is_within_or_eq(e.path(), quarantine)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -128,6 +128,7 @@ fn scan_file(
         if p.regex.is_match(&path_str) {
             out.push(Finding {
                 rule: "ioc:path".into(),
+                subject: None,
                 severity: Severity::High,
                 target: file_target(),
                 detail: format!("{}（{}）", p.note, p.source),
@@ -146,6 +147,7 @@ fn scan_file(
     if padded {
         out.push(Finding {
             rule: "F1".into(),
+            subject: None,
             severity: Severity::Medium,
             target: file_target(),
             detail: format!("{} MB 且取樣位置全為 0x00（Binary Padding，用來超過掃描大小上限）", size / MB),
@@ -164,6 +166,7 @@ fn scan_file(
                 if let Some(k) = rules.hashes.get(&h) {
                     out.push(Finding {
                         rule: "ioc:sha256".into(),
+                        subject: None,
                         severity: Severity::Critical,
                         target: file_target(),
                         detail: format!("已知惡意雜湊：{}（{}，{}）", k.info.file, k.info.role, k.source),
@@ -187,6 +190,7 @@ fn scan_file(
                     }
                     out.push(Finding {
                         rule: format!("yara:{}", rule.identifier()),
+                        subject: None,
                         severity: yara_severity(&rule),
                         target: file_target(),
                         detail: meta_str(&rule, "description").unwrap_or_default(),
@@ -275,16 +279,19 @@ fn check_protected_cache_dirs(path: &Path, env: &ScanEnv) -> Option<Finding> {
         env.appdata.join(r"Microsoft\Protect"),
     ];
     for root in roots {
-        if let Ok(rel) = path.strip_prefix(&root) {
+        if let Some(rel) = strip_prefix_ci(path, &root) {
             let mut comps = rel.components();
-            let first = comps.next()?;
+            comps.next()?;
             let target = if comps.next().is_some() {
-                Target::Directory { path: root.join(first) }
+                // 用實際路徑的大小寫組出子資料夾，不用環境變數的寫法
+                let pkg: PathBuf = path.components().take(root.components().count() + 1).collect();
+                Target::Directory { path: pkg }
             } else {
                 Target::File { path: path.to_path_buf() }
             };
             return Some(Finding {
                 rule: "S2".into(),
+                subject: None,
                 severity: Severity::High,
                 target,
                 detail: format!("系統快取目錄 {} 底下出現建置專案檔 {name}", root.display()),
@@ -296,7 +303,7 @@ fn check_protected_cache_dirs(path: &Path, env: &ScanEnv) -> Option<Finding> {
 
 /// P6：%TEMP% 底下出現與 System32 系統元件同名的 DLL。
 fn check_system_dll_in_temp(path: &Path, env: &ScanEnv) -> Option<Finding> {
-    if !path.starts_with(&env.temp) {
+    if !is_within(path, &env.temp) {
         return None;
     }
     let name = path.file_name()?.to_string_lossy().to_lowercase();
@@ -308,6 +315,7 @@ fn check_system_dll_in_temp(path: &Path, env: &ScanEnv) -> Option<Finding> {
     }
     Some(Finding {
         rule: "P6".into(),
+        subject: None,
         severity: Severity::Medium,
         target: Target::File { path: path.to_path_buf() },
         detail: format!("暫存目錄出現與系統元件同名的 {name}"),
@@ -318,6 +326,7 @@ fn check_directory(dir: &Path, rules: &RuleSet, env: &ScanEnv, out: &mut Vec<Fin
     if let Some(source) = rules.known_dirs.get(&norm(dir)) {
         out.push(Finding {
             rule: "ioc:dir".into(),
+            subject: None,
             severity: Severity::Critical,
             target: Target::Directory { path: dir.to_path_buf() },
             detail: format!("已知惡意常駐／暫存目錄（{source}）"),
@@ -333,10 +342,10 @@ fn check_directory(dir: &Path, rules: &RuleSet, env: &ScanEnv, out: &mut Vec<Fin
 
     let depth = [&env.local_appdata, &env.appdata]
         .iter()
-        .filter_map(|root| dir.strip_prefix(root).ok())
+        .filter_map(|root| strip_prefix_ci(dir, root))
         .map(|rel| rel.components().count())
         .min();
-    if matches!(depth, Some(1..=4)) && !dir.starts_with(&env.temp) {
+    if matches!(depth, Some(1..=4)) && !is_within_or_eq(dir, &env.temp) {
         check_tamper(dir, out);
     }
 }
@@ -347,6 +356,7 @@ fn check_renpy_lure(game_dir: &Path, out: &mut Vec<Finding>) {
     if game_dir.join("Setup.exe").is_file() && game_dir.join("setup.py").is_file() {
         out.push(Finding {
             rule: "F2".into(),
+            subject: None,
             severity: Severity::Medium,
             target: target.clone(),
             detail: "Ren'Py 遊戲根目錄多出 Setup.exe + setup.py（Ren'Py 遊戲不需要安裝程式）".into(),
@@ -360,6 +370,7 @@ fn check_renpy_lure(game_dir: &Path, out: &mut Vec<Finding>) {
         if hidden {
             out.push(Finding {
                 rule: "F2-data".into(),
+                subject: None,
                 severity: Severity::Medium,
                 target,
                 detail: "Ren'Py 套件的 data/ 內有點開頭的隱藏檔（常見於外部解密金鑰）".into(),
@@ -384,6 +395,7 @@ fn check_tamper(dir: &Path, out: &mut Vec<Finding>) {
     if metas.iter().all(|m| m.permissions().readonly()) {
         out.push(Finding {
             rule: "S6".into(),
+            subject: None,
             severity: Severity::Low,
             target: target.clone(),
             detail: format!("{} 個檔案全部設成唯讀", metas.len()),
@@ -408,6 +420,7 @@ fn check_tamper(dir: &Path, out: &mut Vec<Finding>) {
     if all_older && spread > days(30) {
         out.push(Finding {
             rule: "S4".into(),
+            subject: None,
             severity: Severity::Medium,
             target,
             detail: "目錄是最近建立的，但內部檔案時間全部早一週以上且分散超過一個月（疑似偽造時間）".into(),

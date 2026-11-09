@@ -57,7 +57,7 @@ pub enum Target {
     Directory { path: PathBuf },
     ScheduledTask { path: String },
     RunValue { hive: String, key: String, name: String },
-    Process { pid: u32, name: String, exe: Option<PathBuf> },
+    Process { pid: u32, name: String, exe: Option<PathBuf>, start_time: u64 },
 }
 
 impl Target {
@@ -67,7 +67,7 @@ impl Target {
             Target::File { path } | Target::Directory { path } => path.display().to_string(),
             Target::ScheduledTask { path } => path.clone(),
             Target::RunValue { hive, key, name } => format!("{hive}\\{key}\\{name}"),
-            Target::Process { pid, name, exe } => match exe {
+            Target::Process { pid, name, exe, .. } => match exe {
                 Some(e) => format!("{} (pid {pid})", e.display()),
                 None => format!("{name} (pid {pid})"),
             },
@@ -92,6 +92,10 @@ pub struct Finding {
     pub severity: Severity,
     pub target: Target,
     pub detail: String,
+    /// 排程／Run 機碼實際執行的程式路徑（不含參數），供允許清單比對。
+    /// 不拿整段命令列比對，因為參數可由攻擊者任意塞入允許清單內的字串。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
 }
 
 /// 同一個對象上所有命中的彙總。
@@ -135,6 +139,7 @@ mod tests {
     fn f(rule: &str, sev: Severity, path: &str) -> Finding {
         Finding {
             rule: rule.into(),
+            subject: None,
             severity: sev,
             target: Target::Directory { path: path.into() },
             detail: String::new(),

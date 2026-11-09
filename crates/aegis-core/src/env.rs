@@ -15,8 +15,9 @@ pub struct ScanEnv {
     pub quarantine_root: PathBuf,
 }
 
+/// 讀環境變數並轉成長檔名：%TEMP% 常是 8.3 短檔名，跟走訪得到的長檔名比對不起來。
 fn var(name: &str, fallback: &str) -> PathBuf {
-    std::env::var_os(name).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(fallback))
+    long_path(&std::env::var_os(name).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(fallback)))
 }
 
 impl ScanEnv {
@@ -107,13 +108,11 @@ impl ScanEnv {
 /// 去掉被其他根目錄包含的子目錄，避免重複掃描（%TEMP% 在 %LOCALAPPDATA% 底下）。
 pub fn dedupe_nested(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
     roots.retain(|p| p.exists());
-    let lowered: Vec<String> = roots.iter().map(|p| norm(p)).collect();
+    let roots: Vec<PathBuf> = roots.iter().map(|p| long_path(p)).collect();
     let mut keep = Vec::new();
     for (i, p) in roots.iter().enumerate() {
-        let inside_other = lowered.iter().enumerate().any(|(j, other)| {
-            i != j && lowered[i] != *other && lowered[i].starts_with(&format!("{other}\\"))
-        });
-        let dup_earlier = lowered[..i].contains(&lowered[i]);
+        let inside_other = roots.iter().any(|other| is_within(p, other));
+        let dup_earlier = roots[..i].iter().any(|o| is_within_or_eq(p, o));
         if !inside_other && !dup_earlier {
             keep.push(p.clone());
         }
@@ -123,6 +122,42 @@ pub fn dedupe_nested(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
 
 pub fn norm(p: &Path) -> String {
     p.to_string_lossy().trim_end_matches('\\').to_lowercase()
+}
+
+/// 不分大小寫的 `strip_prefix`，逐個路徑元件比較（Windows 路徑不分大小寫）。
+pub fn strip_prefix_ci(path: &Path, root: &Path) -> Option<PathBuf> {
+    let mut p = path.components();
+    for r in root.components() {
+        let pc = p.next()?;
+        if pc.as_os_str().to_string_lossy().to_lowercase() != r.as_os_str().to_string_lossy().to_lowercase() {
+            return None;
+        }
+    }
+    Some(p.as_path().to_path_buf())
+}
+
+/// `path` 是否等於 `root` 或位在其底下。
+pub fn is_within_or_eq(path: &Path, root: &Path) -> bool {
+    strip_prefix_ci(path, root).is_some()
+}
+
+/// `path` 是否嚴格位在 `root` 底下（不含相等）。
+pub fn is_within(path: &Path, root: &Path) -> bool {
+    strip_prefix_ci(path, root).is_some_and(|rel| rel.components().next().is_some())
+}
+
+/// 轉成長檔名的絕對路徑（解開 8.3 短檔名），失敗時保持原樣。
+pub fn long_path(p: &Path) -> PathBuf {
+    match std::fs::canonicalize(p) {
+        Ok(c) => {
+            let s = c.to_string_lossy();
+            match s.strip_prefix(r"\\?\UNC\") {
+                Some(rest) => PathBuf::from(format!(r"\\{rest}")),
+                None => PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()),
+            }
+        }
+        Err(_) => p.to_path_buf(),
+    }
 }
 
 #[cfg(test)]
@@ -140,6 +175,18 @@ mod tests {
             system32: r"C:\Windows\System32".into(),
             quarantine_root: r"C:\U\AppData\Local\Aegis\Quarantine".into(),
         }
+    }
+
+    #[test]
+    fn prefix_checks_ignore_case_and_need_separator() {
+        assert!(is_within(Path::new(r"c:\users\x\appdata\local\temp\a"), Path::new(r"C:\Users\X\AppData\Local\Temp")));
+        assert!(!is_within(Path::new(r"C:\Q\Quarantine2\a"), Path::new(r"C:\Q\Quarantine")));
+        assert!(!is_within(Path::new(r"C:\Q"), Path::new(r"C:\Q")));
+        assert!(is_within_or_eq(Path::new(r"C:\Q"), Path::new(r"c:\q")));
+        assert_eq!(
+            strip_prefix_ci(Path::new(r"C:\A\b\C\d.txt"), Path::new(r"c:\a\B")).unwrap(),
+            PathBuf::from(r"C\d.txt")
+        );
     }
 
     #[test]

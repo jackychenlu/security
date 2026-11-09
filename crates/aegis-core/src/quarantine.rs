@@ -72,10 +72,12 @@ impl Quarantine {
     }
 
     /// 隔離一個判定結果。程序不在這裡處理（由呼叫端先結束）。
+    ///
+    /// 順序是「蒐集備份 → 寫 manifest → 才做刪除或移動」，任何一步失敗都不會留下無法還原的狀態：
+    /// 破壞性動作失敗時，只要隔離區裡已經有資料就保留這筆紀錄，絕不刪除。
     pub fn isolate(&self, v: &Verdict) -> Result<Entry> {
         let (id, dir) = self.new_id()?;
-        let result = self.isolate_into(v, &dir);
-        let item = match result {
+        let item = match prepare(v, &dir) {
             Ok(item) => item,
             Err(e) => {
                 let _ = fs::remove_dir_all(&dir);
@@ -83,58 +85,27 @@ impl Quarantine {
             }
         };
         let entry = Entry {
-            id,
+            id: id.clone(),
             created_unix: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
             severity: v.severity,
             rules: v.findings.iter().map(|f| f.rule.clone()).collect(),
             item,
         };
-        fs::write(dir.join("manifest.json"), serde_json::to_vec_pretty(&entry)?)?;
-        Ok(entry)
-    }
-
-    fn isolate_into(&self, v: &Verdict, dir: &Path) -> Result<Item> {
-        let payload = dir.join("payload");
-        match &v.target {
-            Target::File { path } => {
-                let stored = payload.join(path.file_name().context("檔名無效")?);
-                fs::create_dir_all(&payload)?;
-                move_path(path, &stored)?;
-                neuter(&stored)?;
-                Ok(Item::File { original: path.clone(), stored })
-            }
-            Target::Directory { path } => {
-                let stored = payload.join(path.file_name().context("目錄名無效")?);
-                fs::create_dir_all(&payload)?;
-                move_path(path, &stored)?;
-                neuter(&stored)?;
-                Ok(Item::Directory { original: path.clone(), stored })
-            }
-            Target::ScheduledTask { path } => {
-                let xml = tasks::list_tasks()?
-                    .into_iter()
-                    .find(|t| t.path.eq_ignore_ascii_case(path))
-                    .map(|t| t.xml)
-                    .with_context(|| format!("找不到排程 {path}"))?;
-                tasks::delete_task(path)?;
-                Ok(Item::ScheduledTask { path: path.clone(), xml })
-            }
-            Target::RunValue { hive: h, key, name } => {
-                let k = hive(h)
-                    .open_subkey_with_flags(key, KEY_READ | KEY_WRITE)
-                    .with_context(|| format!("開啟 {h}\\{key}（HKLM 需要系統管理員）"))?;
-                let val = k.get_raw_value(name)?;
-                k.delete_value(name)?;
-                Ok(Item::RunValue {
-                    hive: h.clone(),
-                    key: key.clone(),
-                    name: name.clone(),
-                    vtype: format!("{:?}", val.vtype),
-                    data_hex: hex::encode(&val.bytes),
-                })
-            }
-            Target::Process { .. } => bail!("程序不能隔離，應先結束"),
+        if let Err(e) = fs::write(dir.join("manifest.json"), serde_json::to_vec_pretty(&entry)?) {
+            let _ = fs::remove_dir_all(&dir);
+            return Err(anyhow::Error::from(e).context("寫入隔離紀錄失敗，未做任何變更"));
         }
+        if let Err(e) = apply(&entry.item) {
+            if payload_has_data(&dir) {
+                return Err(e.context(format!(
+                    "只完成一部分：已移入隔離區的內容保留在編號 {id}（{}），原位置可能還有殘留",
+                    dir.display()
+                )));
+            }
+            let _ = fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+        Ok(entry)
     }
 
     pub fn list(&self) -> Result<Vec<Entry>> {
@@ -158,9 +129,22 @@ impl Quarantine {
             &fs::read_to_string(dir.join("manifest.json")).with_context(|| format!("找不到隔離編號 {id}"))?,
         )?;
         match &entry.item {
-            Item::File { original, stored } | Item::Directory { original, stored } => {
+            Item::File { original, stored } => {
                 if original.exists() {
                     bail!("原位置已有同名項目：{}", original.display());
+                }
+                if let Some(parent) = original.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                move_path(stored, original)?;
+            }
+            Item::Directory { original, stored } => {
+                if original.exists() {
+                    bail!(
+                        "原位置已有同名項目：{}；隔離內容仍在 {}，可手動取回",
+                        original.display(),
+                        stored.display()
+                    );
                 }
                 unneuter(stored)?;
                 if let Some(parent) = original.parent() {
@@ -178,6 +162,72 @@ impl Quarantine {
         fs::remove_dir_all(&dir)?;
         Ok(entry)
     }
+}
+
+/// 蒐集備份資料、決定存放位置，不做任何變更。
+fn prepare(v: &Verdict, dir: &Path) -> Result<Item> {
+    let payload = dir.join("payload");
+    Ok(match &v.target {
+        // 單一檔案直接以 .quarantine 結尾存放，manifest 記的就是實際存放路徑
+        Target::File { path } => {
+            let mut name = path.file_name().context("檔名無效")?.to_os_string();
+            name.push(SUFFIX);
+            Item::File { original: path.clone(), stored: payload.join(name) }
+        }
+        Target::Directory { path } => Item::Directory {
+            original: path.clone(),
+            stored: payload.join(path.file_name().context("目錄名無效")?),
+        },
+        Target::ScheduledTask { path } => {
+            let xml = tasks::list_tasks()?
+                .into_iter()
+                .find(|t| t.path.eq_ignore_ascii_case(path))
+                .map(|t| t.xml)
+                .with_context(|| format!("找不到排程 {path}"))?;
+            Item::ScheduledTask { path: path.clone(), xml }
+        }
+        Target::RunValue { hive: h, key, name } => {
+            let val = hive(h)
+                .open_subkey_with_flags(key, KEY_READ)
+                .with_context(|| format!("開啟 {h}\\{key}"))?
+                .get_raw_value(name)?;
+            Item::RunValue {
+                hive: h.clone(),
+                key: key.clone(),
+                name: name.clone(),
+                vtype: format!("{:?}", val.vtype),
+                data_hex: hex::encode(&val.bytes),
+            }
+        }
+        Target::Process { .. } => bail!("程序不能隔離，應先結束"),
+    })
+}
+
+/// 執行破壞性動作（移動、刪除）。備份已在 manifest 裡。
+fn apply(item: &Item) -> Result<()> {
+    match item {
+        Item::File { original, stored } => {
+            fs::create_dir_all(stored.parent().context("存放路徑無效")?)?;
+            move_path(original, stored)
+        }
+        Item::Directory { original, stored } => {
+            fs::create_dir_all(stored.parent().context("存放路徑無效")?)?;
+            move_path(original, stored)?;
+            neuter(stored)
+        }
+        Item::ScheduledTask { path, .. } => tasks::delete_task(path),
+        Item::RunValue { hive: h, key, name, .. } => {
+            hive(h)
+                .open_subkey_with_flags(key, KEY_READ | KEY_WRITE)
+                .with_context(|| format!("開啟 {h}\\{key}（HKLM 需要系統管理員）"))?
+                .delete_value(name)?;
+            Ok(())
+        }
+    }
+}
+
+fn payload_has_data(dir: &Path) -> bool {
+    fs::read_dir(dir.join("payload")).is_ok_and(|mut rd| rd.next().is_some())
 }
 
 fn parse_reg_type(s: &str) -> Option<RegType> {
@@ -276,6 +326,58 @@ mod tests {
         p
     }
 
+    fn verdict(target: Target) -> Verdict {
+        Verdict {
+            target: target.clone(),
+            severity: Severity::High,
+            score: 10,
+            findings: vec![Finding {
+                rule: "test".into(),
+                subject: None,
+                severity: Severity::High,
+                target,
+                detail: String::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn single_file_roundtrip() {
+        let base = tmp("q-file");
+        let f = base.join("victim").join("evil.dll");
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(&f, b"payload").unwrap();
+
+        let q = Quarantine::new(base.join("q"));
+        let entry = q.isolate(&verdict(Target::File { path: f.clone() })).unwrap();
+        assert!(!f.exists());
+        let Item::File { stored, .. } = &entry.item else { panic!() };
+        assert!(stored.exists(), "manifest 記錄的存放路徑必須是實際存在的檔案");
+        assert!(stored.to_string_lossy().ends_with(".quarantine"));
+
+        q.restore(&entry.id).unwrap();
+        assert_eq!(fs::read(&f).unwrap(), b"payload");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn failed_isolation_leaves_original_untouched() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let base = tmp("q-locked");
+        let f = base.join("victim").join("locked.bin");
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(&f, b"keep me").unwrap();
+        // 不共用任何存取：其他人無法讀、寫、搬移或刪除
+        let lock = fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+
+        let q = Quarantine::new(base.join("q"));
+        assert!(q.isolate(&verdict(Target::File { path: f.clone() })).is_err());
+        drop(lock);
+        assert_eq!(fs::read(&f).unwrap(), b"keep me", "失敗時原檔必須完好");
+        assert!(q.list().unwrap().is_empty(), "沒有搬到任何資料時不應留下隔離紀錄");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn directory_roundtrip_with_readonly_files() {
         let base = tmp("q-roundtrip");
@@ -288,13 +390,7 @@ mod tests {
         fs::set_permissions(pkg.join("a.txt"), perm).unwrap();
 
         let q = Quarantine::new(base.join("q"));
-        let target = Target::Directory { path: pkg.clone() };
-        let v = Verdict {
-            target: target.clone(),
-            severity: Severity::High,
-            score: 10,
-            findings: vec![Finding { rule: "S2".into(), severity: Severity::High, target, detail: String::new() }],
-        };
+        let v = verdict(Target::Directory { path: pkg.clone() });
         let entry = q.isolate(&v).unwrap();
         assert!(!pkg.exists(), "原目錄應已移走");
         let Item::Directory { stored, .. } = &entry.item else { panic!() };

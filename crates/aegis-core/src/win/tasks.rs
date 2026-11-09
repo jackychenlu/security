@@ -1,12 +1,13 @@
 //! 工作排程器 COM API。用 API 而不是解析 `schtasks` 輸出，避免中文系統的編碼與欄位名稱問題。
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::System::TaskScheduler::{
-    ITaskFolder, ITaskService, TASK_CREATE_OR_UPDATE, TASK_ENUM_HIDDEN,
-    TASK_LOGON_INTERACTIVE_TOKEN, TaskScheduler,
+    ITaskFolder, ITaskService, TASK_CREATE_OR_UPDATE, TASK_ENUM_HIDDEN, TASK_LOGON_GROUP,
+    TASK_LOGON_INTERACTIVE_TOKEN, TASK_LOGON_INTERACTIVE_TOKEN_OR_PASSWORD, TASK_LOGON_S4U,
+    TASK_LOGON_SERVICE_ACCOUNT, TASK_LOGON_TYPE, TaskScheduler,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::BSTR;
@@ -78,23 +79,38 @@ pub fn delete_task(path: &str) -> Result<()> {
     Ok(())
 }
 
+/// 依備份 XML 的 Principal 決定註冊時的登入方式，讓還原後的排程維持原本的執行身分。
+fn logon_from_xml(xml: &str) -> Result<(TASK_LOGON_TYPE, Option<String>)> {
+    let principal = tag(xml, "Principal").unwrap_or_default();
+    let user = tag(&principal, "UserId");
+    let group = tag(&principal, "GroupId");
+    let logon = tag(&principal, "LogonType").unwrap_or_default();
+    if let Some(g) = group {
+        return Ok((TASK_LOGON_GROUP, Some(g)));
+    }
+    let is_service = user.as_deref().is_some_and(|u| {
+        matches!(u.to_ascii_uppercase().as_str(), "S-1-5-18" | "S-1-5-19" | "S-1-5-20" | "SYSTEM" | "LOCAL SERVICE" | "NETWORK SERVICE")
+    });
+    Ok(match logon.as_str() {
+        _ if is_service || logon == "ServiceAccount" => (TASK_LOGON_SERVICE_ACCOUNT, user),
+        "S4U" => (TASK_LOGON_S4U, user),
+        "Password" => bail!("原排程以儲存的密碼執行，還原需要重新輸入密碼，請手動用工作排程器匯入備份 XML"),
+        "InteractiveTokenOrPassword" => (TASK_LOGON_INTERACTIVE_TOKEN_OR_PASSWORD, user),
+        _ => (TASK_LOGON_INTERACTIVE_TOKEN, user),
+    })
+}
+
 /// 用備份的 XML 重新註冊排程（還原用）。
 pub fn register_task(path: &str, xml: &str) -> Result<()> {
+    let (logon, user) = logon_from_xml(xml)?;
     let svc = service()?;
     let (folder, name) = split(path);
     let empty = VARIANT::default();
+    let user_v = user.as_deref().map(VARIANT::from).unwrap_or_default();
     unsafe {
         let f = svc.GetFolder(&BSTR::from(folder.as_str())).with_context(|| format!("開啟 {folder}"))?;
-        f.RegisterTask(
-            &BSTR::from(name.as_str()),
-            &BSTR::from(xml),
-            TASK_CREATE_OR_UPDATE.0,
-            &empty,
-            &empty,
-            TASK_LOGON_INTERACTIVE_TOKEN,
-            &empty,
-        )
-        .with_context(|| format!("註冊排程 {path}"))?;
+        f.RegisterTask(&BSTR::from(name.as_str()), &BSTR::from(xml), TASK_CREATE_OR_UPDATE.0, &user_v, &empty, logon, &empty)
+            .with_context(|| format!("註冊排程 {path}"))?;
     }
     Ok(())
 }
@@ -103,8 +119,9 @@ pub fn register_task(path: &str, xml: &str) -> Result<()> {
 pub fn exec_actions(xml: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut rest = xml;
-    while let Some(start) = rest.find("<Exec>") {
-        let after = &rest[start + 6..];
+    // 開頭標籤可能帶屬性，例如 <Exec id="A1">
+    while let Some(start) = find_open_tag(rest, "Exec") {
+        let after = &rest[start..];
         let end = after.find("</Exec>").unwrap_or(after.len());
         let block = &after[..end];
         let cmd = tag(block, "Command").unwrap_or_default();
@@ -115,10 +132,24 @@ pub fn exec_actions(xml: &str) -> Vec<(String, String)> {
     out
 }
 
+/// 回傳 `<name>` 或 `<name 屬性…>` 開頭標籤結束後的位置。
+fn find_open_tag(s: &str, name: &str) -> Option<usize> {
+    let open = format!("<{name}");
+    let mut from = 0;
+    while let Some(i) = s[from..].find(&open) {
+        let at = from + i + open.len();
+        match s[at..].chars().next() {
+            Some('>') => return Some(at + 1),
+            Some(c) if c.is_whitespace() => return s[at..].find('>').map(|j| at + j + 1),
+            _ => from = at,
+        }
+    }
+    None
+}
+
 fn tag(block: &str, name: &str) -> Option<String> {
-    let open = format!("<{name}>");
     let close = format!("</{name}>");
-    let s = block.find(&open)? + open.len();
+    let s = find_open_tag(block, name)?;
     let e = block[s..].find(&close)? + s;
     Some(block[s..e].trim().to_string())
 }
@@ -142,6 +173,23 @@ mod tests {
         assert_eq!(a.len(), 1);
         assert_eq!(a[0].0, r"C:\WINDOWS\system32\wscript.exe");
         assert_eq!(a[0].1, r#"//B "C:\x\a.wsf""#);
+    }
+
+    #[test]
+    fn parses_exec_with_attributes() {
+        let xml = r#"<Actions Context="Author"><Exec id="A1"><Command>wscript.exe</Command><Arguments>a.wsf</Arguments></Exec></Actions>"#;
+        assert_eq!(exec_actions(xml), vec![("wscript.exe".to_string(), "a.wsf".to_string())]);
+    }
+
+    #[test]
+    fn logon_type_follows_backup_principal() {
+        let sys = r#"<Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>"#;
+        assert_eq!(logon_from_xml(sys).unwrap().0, TASK_LOGON_SERVICE_ACCOUNT);
+        let s4u = r#"<Principal id="Author"><UserId>me</UserId><LogonType>S4U</LogonType></Principal>"#;
+        assert_eq!(logon_from_xml(s4u).unwrap(), (TASK_LOGON_S4U, Some("me".into())));
+        let pw = r#"<Principal id="Author"><UserId>me</UserId><LogonType>Password</LogonType></Principal>"#;
+        assert!(logon_from_xml(pw).is_err());
+        assert_eq!(logon_from_xml("<Task/>").unwrap().0, TASK_LOGON_INTERACTIVE_TOKEN);
     }
 
     #[test]

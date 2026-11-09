@@ -15,11 +15,12 @@ pub mod win {
     pub mod tasks;
 }
 
-use env::{ScanEnv, norm};
+use env::{ScanEnv, is_within, is_within_or_eq};
 use finding::{Finding, Severity, Target, Verdict, aggregate};
 use quarantine::{Entry, Quarantine};
 use rules::RuleSet;
 use scan::files::{FileScanOptions, FileScanStats};
+use scan::processes::{ProcessId, TerminateResult};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -63,7 +64,10 @@ pub fn run_scan(rules: &RuleSet, env: &ScanEnv, opts: &ScanOptions) -> ScanRepor
     let mut findings: Vec<Finding> = Vec::new();
     let mut warnings = Vec::new();
     let mut file_stats = FileScanStats::default();
-    let roots = opts.roots.clone().unwrap_or_else(|| env.default_roots());
+    let roots = match &opts.roots {
+        Some(r) => r.iter().map(|p| env::long_path(p)).collect(),
+        None => env.default_roots(),
+    };
 
     if opts.processes {
         findings.extend(scan::processes::scan_processes());
@@ -83,9 +87,14 @@ pub fn run_scan(rules: &RuleSet, env: &ScanEnv, opts: &ScanOptions) -> ScanRepor
     let mut verdicts = Vec::new();
     let mut allowed = Vec::new();
     for v in aggregate(findings) {
-        let reason = rules
-            .allowed(&v.target.display_path())
-            .or_else(|| v.findings.iter().find_map(|f| rules.allowed(&f.detail)));
+        // 已知惡意（IOC）不受允許清單影響；其餘只比對對象路徑與實際執行的程式路徑
+        let reason = if v.severity >= Severity::Critical {
+            None
+        } else {
+            rules.allowed(&v.target.display_path()).or_else(|| {
+                v.findings.iter().filter_map(|f| f.subject.as_deref()).find_map(|s| rules.allowed(s))
+            })
+        };
         match reason {
             Some(r) => allowed.push(AllowedVerdict { reason: r.to_string(), verdict: v }),
             None => verdicts.push(v),
@@ -115,13 +124,7 @@ pub fn clean(verdicts: &[Verdict], min: Severity, q: &Quarantine) -> CleanOutcom
             _ => None,
         })
         .collect();
-    let inside_selected_dir = |p: &PathBuf| {
-        let np = norm(p);
-        dirs.iter().any(|d| {
-            let nd = norm(d);
-            np != nd && np.starts_with(&format!("{nd}\\"))
-        })
-    };
+    let inside_selected_dir = |p: &PathBuf| dirs.iter().any(|d| is_within(p, d));
     let file_paths: Vec<PathBuf> = selected
         .iter()
         .filter_map(|v| match &v.target {
@@ -131,21 +134,26 @@ pub fn clean(verdicts: &[Verdict], min: Severity, q: &Quarantine) -> CleanOutcom
         .collect();
 
     // 1. 結束被判定的程序，以及執行檔位在要隔離路徑內的程序（否則檔案被鎖住移不走）
-    let mut pids: Vec<(u32, String)> = selected
+    let mut procs: Vec<ProcessId> = selected
         .iter()
         .filter_map(|v| match &v.target {
-            Target::Process { pid, name, .. } => Some((*pid, name.clone())),
+            Target::Process { pid, name, start_time, .. } => {
+                Some(ProcessId { pid: *pid, name: name.clone(), start_time: *start_time })
+            }
             _ => None,
         })
         .collect();
-    pids.extend(processes_running_from(&file_paths));
-    pids.sort();
-    pids.dedup_by_key(|p| p.0);
-    for (pid, name) in pids {
-        if scan::processes::terminate(pid) {
-            out.terminated.push((pid, name));
-        } else {
-            out.failures.push((format!("程序 {name} (pid {pid})"), "結束失敗，可能需要系統管理員權限".into()));
+    procs.extend(processes_running_from(&file_paths));
+    procs.sort_by_key(|p| p.pid);
+    procs.dedup_by_key(|p| p.pid);
+    for p in procs {
+        match scan::processes::terminate(&p) {
+            TerminateResult::Killed => out.terminated.push((p.pid, p.name)),
+            TerminateResult::Gone => {}
+            TerminateResult::Failed => out.failures.push((
+                format!("程序 {} (pid {})", p.name, p.pid),
+                "結束失敗，可能需要系統管理員權限".into(),
+            )),
         }
     }
     if !out.terminated.is_empty() {
@@ -179,11 +187,10 @@ pub fn clean(verdicts: &[Verdict], min: Severity, q: &Quarantine) -> CleanOutcom
     out
 }
 
-fn processes_running_from(paths: &[PathBuf]) -> Vec<(u32, String)> {
+fn processes_running_from(paths: &[PathBuf]) -> Vec<ProcessId> {
     if paths.is_empty() {
         return Vec::new();
     }
-    let prefixes: Vec<String> = paths.iter().map(|p| norm(p)).collect();
     let Ok(mut sys) = System::new() else { return Vec::new() };
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
@@ -193,11 +200,12 @@ fn processes_running_from(paths: &[PathBuf]) -> Vec<(u32, String)> {
     sys.processes()
         .iter()
         .filter_map(|(pid, p)| {
-            let exe = norm(p.exe()?);
-            prefixes
-                .iter()
-                .any(|pre| exe == *pre || exe.starts_with(&format!("{pre}\\")))
-                .then(|| (pid.as_u32(), p.name().to_string_lossy().into_owned()))
+            let exe = p.exe()?;
+            paths.iter().any(|root| is_within_or_eq(exe, root)).then(|| ProcessId {
+                pid: pid.as_u32(),
+                name: p.name().to_string_lossy().into_owned(),
+                start_time: p.start_time(),
+            })
         })
         .collect()
 }
