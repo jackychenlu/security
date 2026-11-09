@@ -70,6 +70,8 @@ pub struct KnownHash {
 }
 
 pub struct RuleSet {
+    /// 所有規則檔內容與掃描邏輯版本的雜湊，用來判斷快取是否還有效。
+    pub fingerprint: String,
     pub yara: yara_x::Rules,
     pub yara_rule_count: usize,
     pub hashes: HashMap<String, KnownHash>,
@@ -139,6 +141,7 @@ impl RuleSet {
         }
 
         Ok(Self {
+            fingerprint: fingerprint(root)?,
             yara,
             yara_rule_count,
             hashes,
@@ -154,6 +157,24 @@ impl RuleSet {
     pub fn allowed(&self, s: &str) -> Option<&str> {
         self.allow.iter().find(|(r, _)| r.is_match(s)).map(|(_, reason)| reason.as_str())
     }
+}
+
+fn fingerprint(root: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(crate::cache::SCAN_LOGIC_VERSION.to_le_bytes());
+    h.update(env!("CARGO_PKG_VERSION").as_bytes());
+    let mut files = sorted_files(&root.join("rules").join("yara"), "yar")?;
+    files.extend(sorted_files(&root.join("iocs"), "json")?);
+    let allow = root.join("rules").join("allowlist.json");
+    if allow.exists() {
+        files.push(allow);
+    }
+    for f in files {
+        h.update(f.file_name().unwrap_or_default().to_string_lossy().as_bytes());
+        h.update(fs::read(&f)?);
+    }
+    Ok(hex::encode(h.finalize()))
 }
 
 fn sorted_files(dir: &Path, ext: &str) -> Result<Vec<PathBuf>> {

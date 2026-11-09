@@ -1,7 +1,9 @@
 //! Aegis 防毒核心：掃描、判定、隔離與還原。
 
+pub mod cache;
 pub mod env;
 pub mod finding;
+pub mod progress;
 pub mod quarantine;
 pub mod rules;
 
@@ -16,7 +18,9 @@ pub mod win {
 }
 
 use env::{ScanEnv, is_within, is_within_or_eq};
+use cache::ScanCache;
 use finding::{Finding, Severity, Target, Verdict, aggregate};
+use progress::{ScanProgress, Stage};
 use quarantine::{Entry, Quarantine};
 use rules::RuleSet;
 use scan::files::{FileScanOptions, FileScanStats};
@@ -34,11 +38,13 @@ pub struct ScanOptions {
     pub files: bool,
     pub persistence: bool,
     pub processes: bool,
+    /// 使用增量快取，略過上次掃過、乾淨且未變動的檔案。`full` 模式一律不用快取。
+    pub use_cache: bool,
 }
 
 impl Default for ScanOptions {
     fn default() -> Self {
-        Self { roots: None, full: false, files: true, persistence: true, processes: true }
+        Self { roots: None, full: false, files: true, persistence: true, processes: true, use_cache: true }
     }
 }
 
@@ -59,7 +65,7 @@ pub struct ScanReport {
     pub duration_ms: u128,
 }
 
-pub fn run_scan(rules: &RuleSet, env: &ScanEnv, opts: &ScanOptions) -> ScanReport {
+pub fn run_scan(rules: &RuleSet, env: &ScanEnv, opts: &ScanOptions, progress: &ScanProgress) -> ScanReport {
     let start = Instant::now();
     let mut findings: Vec<Finding> = Vec::new();
     let mut warnings = Vec::new();
@@ -69,20 +75,32 @@ pub fn run_scan(rules: &RuleSet, env: &ScanEnv, opts: &ScanOptions) -> ScanRepor
         None => env.default_roots(),
     };
 
-    if opts.processes {
+    if opts.processes && !progress.is_cancelled() {
+        progress.set_stage(Stage::Processes);
         findings.extend(scan::processes::scan_processes());
     }
-    if opts.persistence {
+    if opts.persistence && !progress.is_cancelled() {
+        progress.set_stage(Stage::Persistence);
         let (f, w) = scan::persistence::scan_persistence(rules, env);
         findings.extend(f);
         warnings.extend(w);
     }
-    if opts.files {
+    if opts.files && !progress.is_cancelled() {
         let fopts = FileScanOptions { roots: roots.clone(), full: opts.full, max_yara_size: 512 * 1024 * 1024 };
-        let (f, s) = scan::files::scan_files(rules, env, &fopts);
+        let use_cache = opts.use_cache && !opts.full;
+        let cache = use_cache.then(|| ScanCache::load(&env.cache_path, &rules.fingerprint));
+        let (f, s, new_cache) = scan::files::scan_files(rules, env, &fopts, progress, cache.as_ref());
+        // 只有掃預設範圍時才更新快取：只掃部分路徑時重建會把其他位置的紀錄丟掉
+        if opts.roots.is_none()
+            && let Some(c) = new_cache
+            && let Err(e) = c.save(&env.cache_path)
+        {
+            warnings.push(format!("無法寫入掃描快取：{e:#}"));
+        }
         findings.extend(f);
         file_stats = s;
     }
+    progress.set_stage(Stage::Done);
 
     let mut verdicts = Vec::new();
     let mut allowed = Vec::new();
@@ -114,8 +132,14 @@ pub struct CleanOutcome {
 
 /// 處理強度 ≥ `min` 的判定：結束程序 → 刪排程與 Run 機碼（備份）→ 隔離目錄與檔案。
 pub fn clean(verdicts: &[Verdict], min: Severity, q: &Quarantine) -> CleanOutcome {
-    let mut out = CleanOutcome::default();
     let selected: Vec<&Verdict> = verdicts.iter().filter(|v| v.severity >= min).collect();
+    clean_selected(&selected, q)
+}
+
+/// 處理指定的判定（介面上勾選的項目），順序與 `clean` 相同。
+pub fn clean_selected(selected: &[&Verdict], q: &Quarantine) -> CleanOutcome {
+    let mut out = CleanOutcome::default();
+    let selected: Vec<&Verdict> = selected.to_vec();
 
     let dirs: Vec<PathBuf> = selected
         .iter()
