@@ -62,14 +62,18 @@ pub struct DriverFeed {
 
 impl DriverFeed {
     pub fn from_entries(entries: Vec<DriverEntry>, fetched_unix: u64) -> Self {
-        let mut by_sha256 = HashMap::new();
-        let mut by_auth = HashMap::new();
+        // 同一個雜湊出現在多筆條目時留嚴重度最高的（惡意 > 已驗證有漏洞 > 未驗證），不讓後面的條目蓋掉惡意判定
+        let rank = |e: &DriverEntry| (e.malicious, e.verified);
+        let mut by_sha256: HashMap<String, usize> = HashMap::new();
+        let mut by_auth: HashMap<String, usize> = HashMap::new();
         for (i, e) in entries.iter().enumerate() {
-            for h in &e.sha256 {
-                by_sha256.insert(h.clone(), i);
-            }
-            for h in &e.authentihash {
-                by_auth.insert(h.clone(), i);
+            for (map, hashes) in [(&mut by_sha256, &e.sha256), (&mut by_auth, &e.authentihash)] {
+                for h in hashes {
+                    let slot = map.entry(h.clone()).or_insert(i);
+                    if rank(e) > rank(&entries[*slot]) {
+                        *slot = i;
+                    }
+                }
             }
         }
         Self { entries, fetched_unix, by_sha256, by_auth }
@@ -158,7 +162,13 @@ pub fn parse_loldrivers(raw: &[u8]) -> Result<Vec<DriverEntry>> {
 
 /// 下載最新 LOLDrivers 並覆寫本機存檔。
 pub fn update_drivers(env: &ScanEnv) -> Result<UpdateSummary> {
-    let mut resp = ureq::get(LOLDRIVERS_URL).call().with_context(|| format!("下載 {LOLDRIVERS_URL}"))?;
+    // 預設 agent 沒有逾時：captive portal、卡住的 TLS 會讓掃描永遠停在「更新威脅情資」，而這段不檢查取消
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(std::time::Duration::from_secs(15)))
+        .timeout_global(Some(std::time::Duration::from_secs(180)))
+        .build()
+        .into();
+    let mut resp = agent.get(LOLDRIVERS_URL).call().with_context(|| format!("下載 {LOLDRIVERS_URL}"))?;
     let raw = resp
         .body_mut()
         .with_config()
@@ -205,6 +215,25 @@ fn now_unix() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_hash_keeps_most_severe_entry() {
+        let entry = |id: &str, malicious, verified| DriverEntry {
+            id: id.into(),
+            name: id.into(),
+            malicious,
+            verified,
+            sha256: vec!["aa".into()],
+            authentihash: vec!["bb".into()],
+        };
+        // 惡意條目在前、之後的有漏洞與未驗證條目共用同一雜湊，不能把惡意判定蓋掉
+        let feed = DriverFeed::from_entries(
+            vec![entry("unverified", false, false), entry("evil", true, true), entry("vuln", false, true)],
+            0,
+        );
+        assert_eq!(feed.lookup("aa", None).map(|(e, _)| e.id.as_str()), Some("evil"));
+        assert_eq!(feed.lookup("zz", Some("bb")).map(|(e, _)| e.id.as_str()), Some("evil"));
+    }
 
     const SAMPLE: &str = r#"[
       {"Id":"a1","Category":"vulnerable driver","Verified":"TRUE","Tags":["rtcore64.sys"],

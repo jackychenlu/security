@@ -107,7 +107,8 @@ pub fn run_scan(rules: &RuleSet, env: &ScanEnv, opts: &ScanOptions, progress: &S
     }
     let mut feed = None;
     if (opts.drivers || opts.files) && !progress.is_cancelled() {
-        if opts.update_feeds {
+        // 只掃檔案時用本機現有的情資比對 .sys，不為此連網下載（約 36 MB）；掃驅動才更新
+        if opts.update_feeds && opts.drivers {
             progress.set_stage(Stage::Updating);
             if let Some(Err(e)) = feeds::refresh_drivers_if_stale(env, feeds::MAX_FEED_AGE) {
                 warnings.push(format!("LOLDrivers 更新失敗，改用本機現有資料：{e:#}"));

@@ -201,7 +201,7 @@ fn feed_finding(e: &DriverEntry, kind: HashKind, target: &Target, state: &str) -
     }
 }
 
-fn user_writable(env: &ScanEnv, p: &str) -> bool {
+pub(crate) fn user_writable(env: &ScanEnv, p: &str) -> bool {
     env.is_user_writable(p) || p.to_lowercase().contains(r"\windows\temp\")
 }
 

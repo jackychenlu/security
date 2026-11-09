@@ -87,7 +87,9 @@ pub const ASR_RULES: &[AsrRule] = &[
     AsrRule { guid: "c1db55ab-c21a-4637-bb3f-a12568109d35", name: "使用勒索軟體進階防護", standard: false },
 ];
 
-const QUERY: &str = "[Console]::OutputEncoding=[Text.Encoding]::UTF8;\
+// ErrorActionPreference=Stop：Defender 模組不存在或被第三方防毒取代時讓 PowerShell 以非 0 結束，
+// 不要輸出 {status:null,pref:null} 被當成「沒有排除項目」這類假的正常結果
+const QUERY: &str = "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.Encoding]::UTF8;\
 $s=Get-MpComputerStatus|Select-Object AMServiceEnabled,RealTimeProtectionEnabled,BehaviorMonitorEnabled,IoavProtectionEnabled,IsTamperProtected,AMRunningMode,AntivirusSignatureAge;\
 $p=Get-MpPreference|Select-Object ExclusionPath,ExclusionProcess,ExclusionExtension,AttackSurfaceReductionRules_Ids,AttackSurfaceReductionRules_Actions,PUAProtection,EnableNetworkProtection,EnableControlledFolderAccess,MAPSReporting;\
 [pscustomobject]@{status=$s;pref=$p}|ConvertTo-Json -Depth 4 -Compress";
@@ -166,13 +168,27 @@ pub fn evaluate_kernel(blocklist: Option<u32>, hvci: Option<u32>) -> Vec<HealthI
             detail: String::new(),
             fix: None,
         },
-        (v, _) => HealthItem {
+        (Some(_), _) => HealthItem {
             area: "核心防護",
             status: Status::Ok,
-            title: if v.is_some() { "有漏洞驅動封鎖清單已開啟" } else { "有漏洞驅動封鎖清單：未設定（Windows 11 預設開啟）" }
-                .into(),
+            title: "有漏洞驅動封鎖清單已開啟".into(),
             detail: "微軟清單一季更新一次，Aegis 掃描時另以 LOLDrivers 比對已安裝的驅動".into(),
             fix: None,
+        },
+        (None, true) => HealthItem {
+            area: "核心防護",
+            status: Status::Ok,
+            title: "有漏洞驅動封鎖清單：未設定，記憶體完整性開啟時會強制套用".into(),
+            detail: "微軟清單一季更新一次，Aegis 掃描時另以 LOLDrivers 比對已安裝的驅動".into(),
+            fix: None,
+        },
+        // 未設定時的預設值依版本而定：Windows 11 22H2 起預設開啟，Windows 10 與更早的 11 預設關閉
+        (None, false) => HealthItem {
+            area: "核心防護",
+            status: Status::Info,
+            title: "有漏洞驅動封鎖清單：未設定（Windows 11 22H2 起預設開啟，更舊的版本預設關閉）".into(),
+            detail: "在 Windows 安全性確認開關狀態；Aegis 掃描時另以 LOLDrivers 比對已安裝的驅動".into(),
+            fix: Some(format!("{UI} → 確認「Microsoft 有漏洞的驅動程式封鎖清單」為開啟")),
         },
     });
     items.push(if hvci_on {
@@ -489,7 +505,9 @@ mod tests {
         assert_eq!(find(&this_pc, "HVCI）未開啟").status, Status::Info);
         assert_eq!(find(&r(Some(0), Some(0)), "封鎖清單已關閉").status, Status::Warn);
         assert_eq!(find(&r(Some(0), Some(1)), "仍會強制套用").status, Status::Ok);
-        assert_eq!(find(&r(None, None), "預設開啟").status, Status::Ok);
+        // 未設定的預設值依 Windows 版本而定，沒有 HVCI 撐腰時只能提示使用者確認
+        assert_eq!(find(&r(None, None), "預設開啟").status, Status::Info);
+        assert_eq!(find(&r(None, Some(1)), "強制套用").status, Status::Ok);
     }
 
     #[test]

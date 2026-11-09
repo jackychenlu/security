@@ -4,7 +4,7 @@
 
 use aegis_core::defender::{self, HealthReport, Status as HStatus};
 use aegis_core::env::ScanEnv;
-use aegis_core::finding::{Severity, Verdict};
+use aegis_core::finding::{Severity, Target, Verdict};
 use aegis_core::progress::{ScanProgress, Snapshot, Stage};
 use aegis_core::quarantine::{Entry, Quarantine};
 use aegis_core::rules::{RuleSet, find_repo_root};
@@ -62,6 +62,8 @@ struct App {
     report: Option<ScanReport>,
     selected: Vec<bool>,
     cleaning: Option<JoinHandle<CleanOutcome>>,
+    /// 這次送去隔離的判定在 `report.verdicts` 裡的索引（處理期間勾選框鎖住，結束後依它移除成功的項目）
+    cleaning_chosen: Vec<usize>,
     messages: Vec<String>,
     quarantine_entries: Vec<Entry>,
     quarantine_msg: String,
@@ -91,6 +93,7 @@ impl App {
             report: None,
             selected: Vec::new(),
             cleaning: None,
+            cleaning_chosen: Vec::new(),
             messages: Vec::new(),
             quarantine_entries: Vec::new(),
             quarantine_msg: String::new(),
@@ -174,14 +177,19 @@ impl App {
                         self.messages.push(format!("失敗：{what} — {why}"));
                     }
                     self.messages.push("處理完成。建議再掃描一次確認沒有殘留。".into());
-                    // 已處理的項目從列表移除
+                    // 只移除這次送出且成功處理的項目；沒送出的、失敗的（例如驅動只給處理指引）留在列表
+                    let chosen = std::mem::take(&mut self.cleaning_chosen);
                     if let Some(r) = &mut self.report {
-                        let keep: Vec<bool> = self.selected.iter().map(|s| !s).collect();
+                        let failed: std::collections::HashSet<&str> =
+                            outcome.failures.iter().map(|(what, _)| what.as_str()).collect();
+                        let remove: Vec<bool> = (0..r.verdicts.len())
+                            .map(|i| chosen.contains(&i) && !failed.contains(failure_key(&r.verdicts[i]).as_str()))
+                            .collect();
                         let mut i = 0;
                         r.verdicts.retain(|_| {
-                            let k = keep[i];
+                            let keep = !remove[i];
                             i += 1;
-                            k
+                            keep
                         });
                         self.selected = vec![false; r.verdicts.len()];
                     }
@@ -194,16 +202,12 @@ impl App {
 
     fn start_clean(&mut self) {
         let Some(report) = &self.report else { return };
-        let chosen: Vec<Verdict> = report
-            .verdicts
-            .iter()
-            .zip(&self.selected)
-            .filter(|(_, s)| **s)
-            .map(|(v, _)| v.clone())
-            .collect();
+        let indices: Vec<usize> = self.selected.iter().enumerate().filter(|(_, s)| **s).map(|(i, _)| i).collect();
+        let chosen: Vec<Verdict> = indices.iter().map(|&i| report.verdicts[i].clone()).collect();
         if chosen.is_empty() {
             return;
         }
+        self.cleaning_chosen = indices;
         let q = self.quarantine();
         self.cleaning = Some(std::thread::spawn(move || {
             let refs: Vec<&Verdict> = chosen.iter().collect();
@@ -277,15 +281,17 @@ impl App {
             ui.label(RichText::new("沒有發現可疑項目。").color(Color32::LIGHT_GREEN));
         } else {
             let n_sel = self.selected.iter().filter(|s| **s).count();
+            // 處理中鎖住勾選，結束時才能對得回這次送出的項目
+            let editable = self.cleaning.is_none();
             ui.horizontal(|ui| {
                 ui.label(format!("可疑項目 {} 個", report.verdicts.len()));
-                if ui.button("勾選高以上").clicked() {
+                if ui.add_enabled(editable, egui::Button::new("勾選高以上")).clicked() {
                     self.selected = report.verdicts.iter().map(|v| v.severity >= Severity::High).collect();
                 }
-                if ui.button("全選").clicked() {
+                if ui.add_enabled(editable, egui::Button::new("全選")).clicked() {
                     self.selected.iter_mut().for_each(|s| *s = true);
                 }
-                if ui.button("全不選").clicked() {
+                if ui.add_enabled(editable, egui::Button::new("全不選")).clicked() {
                     self.selected.iter_mut().for_each(|s| *s = false);
                 }
                 let can = n_sel > 0 && self.cleaning.is_none() && self.scan.is_none();
@@ -299,11 +305,12 @@ impl App {
             });
         }
 
+        let editable = self.cleaning.is_none();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for (i, v) in report.verdicts.iter().enumerate() {
                 ui.horizontal(|ui| {
                     if let Some(sel) = self.selected.get_mut(i) {
-                        ui.checkbox(sel, "");
+                        ui.add_enabled(editable, egui::Checkbox::new(sel, ""));
                     }
                     ui.colored_label(severity_color(v.severity), format!("[{}]", v.severity));
                     ui.label(v.target.kind_label());
@@ -419,6 +426,14 @@ fn status_color(s: HStatus) -> Color32 {
         HStatus::Info => Color32::from_rgb(120, 170, 255),
         HStatus::Unknown => Color32::GRAY,
         HStatus::Ok => Color32::LIGHT_GREEN,
+    }
+}
+
+/// 與 `clean_selected` 記失敗時用的名稱相同（程序用「程序 名稱 (pid N)」，其他用 display_path），用來把失敗對回判定。
+fn failure_key(v: &Verdict) -> String {
+    match &v.target {
+        Target::Process { pid, name, .. } => format!("程序 {name} (pid {pid})"),
+        t => t.display_path(),
     }
 }
 

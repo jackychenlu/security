@@ -217,13 +217,16 @@ fn scan_file(path: &Path, size: u64, scanner: &mut yara_x::Scanner<'_>, ctx: &Ct
                 ctx.hashed.fetch_add(1, Ordering::Relaxed);
                 if let Some(f) = match_driver(feed, &data, &file_target(), "") {
                     out.push(f);
-                    out.push(Finding {
-                        rule: "D1".into(),
-                        subject: None,
-                        severity: Severity::Medium,
-                        target: file_target(),
-                        detail: "已知驅動被放在使用者可寫入的位置，常見於 BYOVD 攻擊載入前的暫存".into(),
-                    });
+                    // 只有真的在使用者可寫入的位置才加 D1；--path 掃 System32\drivers、Program Files 時不能把正常驅動升成高
+                    if crate::scan::drivers::user_writable(env, &path.to_string_lossy()) {
+                        out.push(Finding {
+                            rule: "D1".into(),
+                            subject: None,
+                            severity: Severity::Medium,
+                            target: file_target(),
+                            detail: "已知驅動被放在使用者可寫入的位置，常見於 BYOVD 攻擊載入前的暫存".into(),
+                        });
+                    }
                 }
             }
             Err(_) => {

@@ -250,11 +250,21 @@ fn main() -> Result<()> {
 /// 掃描時在 stderr 顯示單行進度，每 300 毫秒更新。
 fn scan_with_progress(rules: &RuleSet, env: &ScanEnv, opts: &ScanOptions) -> ScanReport {
     let progress = ScanProgress::new();
+    // run_scan panic 時不會走到 Stage::Done；thread::scope 又要等進度執行緒結束才把 panic 往外丟，
+    // 所以用 drop guard 在離開範圍（含 unwind）時一定通知進度執行緒停下，避免整個程式卡住
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    struct StopOnDrop<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for StopOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     std::thread::scope(|s| {
         let p = &progress;
+        let stop_flag = &stop;
         let ticker = s.spawn(move || {
             let mut last_len = 0usize;
-            while p.stage() != Stage::Done {
+            while p.stage() != Stage::Done && !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(300));
                 let line = progress_line(&p.snapshot());
                 let pad = last_len.saturating_sub(line.chars().count());
@@ -263,7 +273,9 @@ fn scan_with_progress(rules: &RuleSet, env: &ScanEnv, opts: &ScanOptions) -> Sca
             }
             eprint!("\r{}\r", " ".repeat(last_len));
         });
+        let guard = StopOnDrop(&stop);
         let report = run_scan(rules, env, opts, &progress);
+        drop(guard);
         let _ = ticker.join();
         report
     })
