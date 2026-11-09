@@ -30,6 +30,7 @@ impl Fixture {
             system32: PathBuf::from(r"C:\Windows\System32"),
             quarantine_root: base.join("Quarantine"),
             cache_path: base.join("scan-cache.bin"),
+            feeds_dir: base.join("feeds"),
             local_appdata: local,
         };
         for d in [&env.local_appdata, &env.appdata, &env.temp, &env.program_data] {
@@ -67,7 +68,9 @@ fn files_only(env: &ScanEnv) -> ScanOptions {
         files: true,
         persistence: false,
         processes: false,
+        drivers: false,
         use_cache: false,
+        update_feeds: false,
     }
 }
 
@@ -177,7 +180,7 @@ fn cache_skips_unchanged_clean_files_and_rescans_changed_ones() {
     }
     let rules = RuleSet::load(&repo_root(), env).unwrap();
     // roots = None：掃 fixture 的預設範圍，快取才會寫入
-    let opts = ScanOptions { roots: None, persistence: false, processes: false, ..ScanOptions::default() };
+    let opts = ScanOptions { roots: None, persistence: false, processes: false, drivers: false, ..ScanOptions::default() };
 
     let first = run_scan(&rules, env, &opts, &ScanProgress::new());
     assert_eq!(first.file_stats.files_cached, 0);
@@ -200,10 +203,40 @@ fn cancelled_scan_stops_and_does_not_save_cache() {
     let env = &fx.env;
     fx.write(&env.user_profile.join("Downloads"), "a.exe", b"MZ");
     let rules = RuleSet::load(&repo_root(), env).unwrap();
-    let opts = ScanOptions { roots: None, persistence: false, processes: false, ..ScanOptions::default() };
+    let opts = ScanOptions { roots: None, persistence: false, processes: false, drivers: false, ..ScanOptions::default() };
     let progress = ScanProgress::new();
     progress.cancel();
     let report = run_scan(&rules, env, &opts, &progress);
     assert_eq!(report.file_stats.files_seen, 0);
     assert!(!env.cache_path.exists(), "取消的掃描不應寫入快取");
+}
+
+#[test]
+fn staged_known_driver_in_user_dir_is_high() {
+    use sha2::{Digest, Sha256};
+    let fx = Fixture::new("driver");
+    let env = &fx.env;
+    // 假驅動：只是一段文字，雜湊放進測試用的 LOLDrivers 存檔
+    let content = b"aegis driver fixture, not a driver";
+    let sys = fx.write(&env.temp, "stage/fixture_driver.sys", content);
+    let sha = hex::encode(Sha256::digest(content));
+    fs::create_dir_all(&env.feeds_dir).unwrap();
+    let feed = serde_json::json!({
+        "source": "test",
+        "fetched_unix": 0,
+        "entries": [{"id": "t1", "name": "fixture_driver.sys", "malicious": false, "verified": true,
+                     "sha256": [sha], "authentihash": []}]
+    });
+    fs::write(aegis_core::feeds::loldrivers_path(env), feed.to_string()).unwrap();
+
+    let rules = RuleSet::load(&repo_root(), env).unwrap();
+    let report = run_scan(&rules, env, &files_only(env), &ScanProgress::new());
+    let v = report
+        .verdicts
+        .iter()
+        .find(|v| v.target == Target::File { path: aegis_core::env::long_path(&sys) })
+        .expect("暫存在使用者目錄的已知驅動應被偵測");
+    assert_eq!(v.severity, Severity::High, "LOLDrivers 中強度加上位置應升為高");
+    assert!(v.findings.iter().any(|f| f.rule == "lol:vulnerable"));
+    assert!(v.findings.iter().any(|f| f.rule == "D1"));
 }

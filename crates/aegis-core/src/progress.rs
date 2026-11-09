@@ -13,6 +13,8 @@ pub enum Stage {
     Enumerating = 3,
     ScanningFiles = 4,
     Done = 5,
+    Updating = 6,
+    Drivers = 7,
 }
 
 impl Stage {
@@ -23,6 +25,8 @@ impl Stage {
             3 => Stage::Enumerating,
             4 => Stage::ScanningFiles,
             5 => Stage::Done,
+            6 => Stage::Updating,
+            7 => Stage::Drivers,
             _ => Stage::Idle,
         }
     }
@@ -35,6 +39,8 @@ impl Stage {
             Stage::Enumerating => "列舉檔案",
             Stage::ScanningFiles => "掃描檔案",
             Stage::Done => "完成",
+            Stage::Updating => "更新威脅情資",
+            Stage::Drivers => "檢查驅動程式",
         }
     }
 }

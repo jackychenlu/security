@@ -2,6 +2,9 @@
 
 use crate::env::{ScanEnv, is_within, is_within_or_eq, norm, strip_prefix_ci};
 use crate::cache::{FileKey, ScanCache, path_id};
+use crate::feeds::DriverFeed;
+use crate::scan::drivers::{MAX_DRIVER_SIZE, match_driver};
+use std::sync::Arc;
 use crate::finding::{Finding, Severity, Target};
 use crate::progress::{ScanProgress, Stage};
 use crate::rules::{RuleSet, yara_severity};
@@ -37,6 +40,8 @@ pub struct FileScanOptions {
     pub full: bool,
     /// 超過這個大小的檔案不跑 YARA（零填充檢查仍會做）。
     pub max_yara_size: u64,
+    /// 有資料時，使用者可寫入位置的 .sys 會比對 LOLDrivers（BYOVD 攻擊前常先把驅動放在 Temp）。
+    pub drivers: Option<Arc<DriverFeed>>,
 }
 
 #[derive(Debug, Default, Clone, serde::Serialize)]
@@ -130,7 +135,9 @@ pub fn scan_files(
                     return (Vec::new(), None);
                 }
                 let id = path_id(&path.to_string_lossy().to_lowercase());
-                if cache.is_some_and(|c| c.is_clean(id, *key)) {
+                // 驅動檔不走快取：情資每天更新，昨天乾淨的驅動今天可能已被列入
+                let driver_file = opts.drivers.is_some() && is_sys(path);
+                if !driver_file && cache.is_some_and(|c| c.is_clean(id, *key)) {
                     progress.files_cached.fetch_add(1, Ordering::Relaxed);
                     progress.files_done.fetch_add(1, Ordering::Relaxed);
                     return (Vec::new(), Some((id, *key)));
@@ -199,6 +206,31 @@ fn scan_file(path: &Path, size: u64, scanner: &mut yara_x::Scanner<'_>, ctx: &Ct
     }
     if let Some(f) = check_system_dll_in_temp(path, env) {
         out.push(f);
+    }
+
+    if let Some(feed) = &opts.drivers
+        && is_sys(path)
+        && size <= MAX_DRIVER_SIZE
+    {
+        match fs::read(path) {
+            Ok(data) => {
+                ctx.hashed.fetch_add(1, Ordering::Relaxed);
+                if let Some(f) = match_driver(feed, &data, &file_target(), "") {
+                    out.push(f);
+                    out.push(Finding {
+                        rule: "D1".into(),
+                        subject: None,
+                        severity: Severity::Medium,
+                        target: file_target(),
+                        detail: "已知驅動被放在使用者可寫入的位置，常見於 BYOVD 攻擊載入前的暫存".into(),
+                    });
+                }
+            }
+            Err(_) => {
+                ctx.errors.fetch_add(1, Ordering::Relaxed);
+                ok = false;
+            }
+        }
     }
 
     let padded = size > 50 * MB && is_zero_padded(path, size).unwrap_or(false);
@@ -287,6 +319,10 @@ fn is_yara_candidate(path: &Path, size: u64) -> bool {
     }
     // 副檔名被改過的 PE 檔
     size <= 32 * MB && has_mz_header(path)
+}
+
+fn is_sys(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sys"))
 }
 
 fn has_mz_header(path: &Path) -> bool {

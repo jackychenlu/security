@@ -15,6 +15,8 @@ pub struct ScanEnv {
     pub quarantine_root: PathBuf,
     /// 增量掃描快取檔。
     pub cache_path: PathBuf,
+    /// 外部威脅情資（LOLDrivers 等）存放目錄。
+    pub feeds_dir: PathBuf,
 }
 
 /// 讀環境變數並轉成長檔名：%TEMP% 常是 8.3 短檔名，跟走訪得到的長檔名比對不起來。
@@ -35,6 +37,7 @@ impl ScanEnv {
             system32: windir.join("System32"),
             quarantine_root: local_appdata.join("Aegis").join("Quarantine"),
             cache_path: local_appdata.join("Aegis").join("scan-cache.bin"),
+            feeds_dir: local_appdata.join("Aegis").join("feeds"),
             local_appdata,
         }
     }
@@ -178,6 +181,7 @@ mod tests {
             system32: r"C:\Windows\System32".into(),
             quarantine_root: r"C:\U\AppData\Local\Aegis\Quarantine".into(),
             cache_path: r"C:\U\AppData\Local\Aegis\scan-cache.bin".into(),
+            feeds_dir: r"C:\U\AppData\Local\Aegis\feeds".into(),
         }
     }
 

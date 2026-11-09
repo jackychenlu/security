@@ -200,6 +200,10 @@ fn prepare(v: &Verdict, dir: &Path) -> Result<Item> {
             }
         }
         Target::Process { .. } => bail!("程序不能隔離，應先結束"),
+        Target::Driver { service, .. } => match service {
+            Some(s) => bail!("驅動不自動隔離。確認後以系統管理員執行 sc.exe config {s} start= disabled，重新開機後再移除檔案"),
+            None => bail!("驅動不自動隔離，請確認來源後手動移除"),
+        },
     })
 }
 

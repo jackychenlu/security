@@ -3,12 +3,15 @@
 pub mod cache;
 pub mod defender;
 pub mod env;
+pub mod feeds;
 pub mod finding;
+pub mod pe;
 pub mod progress;
 pub mod quarantine;
 pub mod rules;
 
 pub mod scan {
+    pub mod drivers;
     pub mod files;
     pub mod persistence;
     pub mod processes;
@@ -24,10 +27,12 @@ use finding::{Finding, Severity, Target, Verdict, aggregate};
 use progress::{ScanProgress, Stage};
 use quarantine::{Entry, Quarantine};
 use rules::RuleSet;
+use scan::drivers::DriverScanStats;
 use scan::files::{FileScanOptions, FileScanStats};
 use scan::processes::{ProcessId, TerminateResult};
 use serde::Serialize;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
@@ -39,13 +44,26 @@ pub struct ScanOptions {
     pub files: bool,
     pub persistence: bool,
     pub processes: bool,
+    /// 檢查核心驅動（LOLDrivers 比對與位置檢查）。
+    pub drivers: bool,
     /// 使用增量快取，略過上次掃過、乾淨且未變動的檔案。`full` 模式一律不用快取。
     pub use_cache: bool,
+    /// 掃描前把超過一天的威脅情資重新下載。預設關閉，由命令列與介面開啟，測試不連網。
+    pub update_feeds: bool,
 }
 
 impl Default for ScanOptions {
     fn default() -> Self {
-        Self { roots: None, full: false, files: true, persistence: true, processes: true, use_cache: true }
+        Self {
+            roots: None,
+            full: false,
+            files: true,
+            persistence: true,
+            processes: true,
+            drivers: true,
+            use_cache: true,
+            update_feeds: false,
+        }
     }
 }
 
@@ -61,6 +79,7 @@ pub struct ScanReport {
     /// 命中規則但在允許清單內的項目，列出來方便檢查允許清單是否過寬。
     pub allowed: Vec<AllowedVerdict>,
     pub file_stats: FileScanStats,
+    pub driver_stats: Option<DriverScanStats>,
     pub warnings: Vec<String>,
     pub roots: Vec<PathBuf>,
     pub duration_ms: u128,
@@ -86,8 +105,34 @@ pub fn run_scan(rules: &RuleSet, env: &ScanEnv, opts: &ScanOptions, progress: &S
         findings.extend(f);
         warnings.extend(w);
     }
+    let mut feed = None;
+    if (opts.drivers || opts.files) && !progress.is_cancelled() {
+        if opts.update_feeds {
+            progress.set_stage(Stage::Updating);
+            if let Some(Err(e)) = feeds::refresh_drivers_if_stale(env, feeds::MAX_FEED_AGE) {
+                warnings.push(format!("LOLDrivers 更新失敗，改用本機現有資料：{e:#}"));
+            }
+        }
+        feed = feeds::load_drivers(env).map(Arc::new);
+    }
+    let mut driver_stats = None;
+    if opts.drivers && !progress.is_cancelled() {
+        progress.set_stage(Stage::Drivers);
+        if feed.is_none() {
+            warnings.push("沒有 LOLDrivers 資料，驅動只做位置檢查；請執行 aegis update".into());
+        }
+        let (f, s) = scan::drivers::scan_drivers(env, feed.as_deref());
+        progress.findings.fetch_add(f.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        findings.extend(f);
+        driver_stats = Some(s);
+    }
     if opts.files && !progress.is_cancelled() {
-        let fopts = FileScanOptions { roots: roots.clone(), full: opts.full, max_yara_size: 512 * 1024 * 1024 };
+        let fopts = FileScanOptions {
+            roots: roots.clone(),
+            full: opts.full,
+            max_yara_size: 512 * 1024 * 1024,
+            drivers: feed.clone(),
+        };
         let use_cache = opts.use_cache && !opts.full;
         let cache = use_cache.then(|| ScanCache::load(&env.cache_path, &rules.fingerprint));
         let (f, s, new_cache) = scan::files::scan_files(rules, env, &fopts, progress, cache.as_ref());
@@ -119,7 +164,7 @@ pub fn run_scan(rules: &RuleSet, env: &ScanEnv, opts: &ScanOptions, progress: &S
             None => verdicts.push(v),
         }
     }
-    ScanReport { verdicts, allowed, file_stats, warnings, roots, duration_ms: start.elapsed().as_millis() }
+    ScanReport { verdicts, allowed, file_stats, driver_stats, warnings, roots, duration_ms: start.elapsed().as_millis() }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -192,6 +237,8 @@ pub fn clean_selected(selected: &[&Verdict], q: &Quarantine) -> CleanOutcome {
         Target::RunValue { .. } => 2,
         Target::Directory { .. } => 3,
         Target::File { .. } => 4,
+        // 驅動只回報，隔離時會回傳處理指引
+        Target::Driver { .. } => 5,
     };
     let mut ordered: Vec<&Verdict> =
         selected.into_iter().filter(|v| !matches!(v.target, Target::Process { .. })).collect();

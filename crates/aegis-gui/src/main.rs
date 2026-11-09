@@ -122,7 +122,9 @@ impl App {
             files: true,
             persistence: !self.files_only,
             processes: !self.files_only,
+            drivers: !self.files_only,
             use_cache: !self.no_cache,
+            update_feeds: true,
         };
         let env = self.env.clone();
         let progress = Arc::new(ScanProgress::new());

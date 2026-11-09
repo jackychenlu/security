@@ -26,7 +26,15 @@ target\release\aegis.exe scan --path D:\Downloads  # 只掃指定路徑
 target\release\aegis.exe clean                     # 掃描後隔離強度 ≥ 高的項目（會先詢問）
 target\release\aegis.exe quarantine list           # 列出隔離項目
 target\release\aegis.exe quarantine restore <id>   # 還原
+target\release\aegis.exe health                    # Defender 與核心防護設定檢查（只讀不改）
+target\release\aegis.exe update                    # 立即下載最新 LOLDrivers
+target\release\aegis.exe hash <檔案>               # SHA-256、Authenticode SHA-256，並比對 LOLDrivers
 ```
+
+- 定位是補 Defender 的缺口，不是取代它：
+  - `health`：即時防護、竄改防護、定義檔、排除清單、ASR 規則、網路保護、受控資料夾存取，以及有漏洞驅動封鎖清單與記憶體完整性（HVCI）。一般權限讀不到排除清單，會標「無法檢查」。
+  - 驅動掃描（BYOVD）：登錄檔的驅動服務、`System32\drivers`、已載入的驅動，用 [LOLDrivers](https://www.loldrivers.io/)（Apache-2.0）的檔案雜湊與 Authenticode 雜湊比對。微軟封鎖清單一季才更新、且為相容性保留部分驅動不擋。惡意＝確定、有漏洞＝中，放在使用者可寫入位置再加一條中（合計升為高）。使用者目錄裡的 `.sys` 也會比對，且不走快取。驅動只回報、不自動隔離，會列出停用服務的指令。
+  - 威脅情資存在 `%LOCALAPPDATA%\Aegis\feeds`，掃描前超過一天自動重新下載；下載失敗沿用舊資料並顯示警告，`--offline` 不連網。
 
 - 檢查範圍：YARA、已知雜湊、路徑 IOC、已知常駐目錄，加上 `detection-heuristics.md` 的 F1、F2、S1、S2、S4、S6、P1、P2、P6；常駐點包含排程、Run 機碼、啟動資料夾。
 - 清除一律先隔離（`%LOCALAPPDATA%\Aegis\Quarantine`），檔案加上 `.quarantine` 副檔名；排程與 Run 機碼會備份，可以還原。

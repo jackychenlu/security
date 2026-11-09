@@ -112,7 +112,7 @@ pub fn query() -> Result<Value> {
 }
 
 pub fn check() -> HealthReport {
-    match query() {
+    let mut report = match query() {
         Ok(v) => evaluate(&v),
         Err(e) => HealthReport {
             items: vec![HealthItem {
@@ -123,7 +123,76 @@ pub fn check() -> HealthReport {
                 fix: None,
             }],
         },
-    }
+    };
+    let (blocklist, hvci) = read_kernel_settings();
+    report.items.extend(evaluate_kernel(blocklist, hvci));
+    report.items.sort_by_key(|i| std::cmp::Reverse(i.status));
+    report
+}
+
+/// 讀登錄檔：有漏洞驅動封鎖清單開關（Windows 安全性「核心隔離」頁的切換）與記憶體完整性（HVCI）。
+/// 一般權限即可讀取。
+fn read_kernel_settings() -> (Option<u32>, Option<u32>) {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let dword = |key: &str, name: &str| {
+        hklm.open_subkey_with_flags(key, KEY_READ).ok().and_then(|k| k.get_value::<u32, _>(name).ok())
+    };
+    (
+        dword(r"SYSTEM\CurrentControlSet\Control\CI\Config", "VulnerableDriverBlocklistEnable"),
+        dword(r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity", "Enabled"),
+    )
+}
+
+/// 微軟文件：Windows 11 2022 更新起封鎖清單預設開啟；HVCI 開啟時也會強制套用封鎖清單。
+/// 封鎖清單一季更新一次，且為相容性會保留部分驅動不封鎖，所以 Aegis 另外用 LOLDrivers 掃驅動。
+pub fn evaluate_kernel(blocklist: Option<u32>, hvci: Option<u32>) -> Vec<HealthItem> {
+    const UI: &str = "Windows 安全性 → 裝置安全性 → 核心隔離詳細資料";
+    let hvci_on = hvci == Some(1);
+    let mut items = Vec::new();
+    items.push(match (blocklist, hvci_on) {
+        (Some(0), false) => HealthItem {
+            area: "核心防護",
+            status: Status::Warn,
+            title: "Microsoft 有漏洞的驅動程式封鎖清單已關閉".into(),
+            detail: "攻擊者可載入已知有漏洞的合法驅動，藉此關閉防毒（BYOVD）".into(),
+            fix: Some(format!("{UI} → 開啟「Microsoft 有漏洞的驅動程式封鎖清單」")),
+        },
+        (Some(0), true) => HealthItem {
+            area: "核心防護",
+            status: Status::Ok,
+            title: "有漏洞驅動封鎖清單開關關閉，但記憶體完整性開啟時仍會強制套用".into(),
+            detail: String::new(),
+            fix: None,
+        },
+        (v, _) => HealthItem {
+            area: "核心防護",
+            status: Status::Ok,
+            title: if v.is_some() { "有漏洞驅動封鎖清單已開啟" } else { "有漏洞驅動封鎖清單：未設定（Windows 11 預設開啟）" }
+                .into(),
+            detail: "微軟清單一季更新一次，Aegis 掃描時另以 LOLDrivers 比對已安裝的驅動".into(),
+            fix: None,
+        },
+    });
+    items.push(if hvci_on {
+        HealthItem {
+            area: "核心防護",
+            status: Status::Ok,
+            title: "記憶體完整性（HVCI）已設定開啟".into(),
+            detail: "設定變更需重新開機才生效".into(),
+            fix: None,
+        }
+    } else {
+        HealthItem {
+            area: "核心防護",
+            status: Status::Info,
+            title: "記憶體完整性（HVCI）未開啟".into(),
+            detail: "開啟後核心程式碼須通過驗證才能執行，並強制套用驅動封鎖清單；舊版超頻、硬體監控、反作弊等驅動可能不相容而無法載入".into(),
+            fix: Some(format!("{UI} → 開啟「記憶體完整性」，依提示處理不相容的驅動後重新開機")),
+        }
+    });
+    items
 }
 
 /// PowerShell 的 ConvertTo-Json 在只有一個元素時可能輸出純量，統一轉成陣列。
@@ -409,6 +478,18 @@ mod tests {
         assert_eq!(find(&r, "排除副檔名：png").status, Status::Warn);
         assert_eq!(find(&r, "有漏洞的已簽章驅動程式：封鎖").status, Status::Ok, "GUID 大小寫不同也要對得上");
         assert_eq!(r.worst(), Status::Risk);
+    }
+
+    #[test]
+    fn kernel_settings() {
+        let r = |b, h| HealthReport { items: evaluate_kernel(b, h) };
+        // 本機實測值：封鎖清單 1、HVCI 0
+        let this_pc = r(Some(1), Some(0));
+        assert_eq!(find(&this_pc, "封鎖清單已開啟").status, Status::Ok);
+        assert_eq!(find(&this_pc, "HVCI）未開啟").status, Status::Info);
+        assert_eq!(find(&r(Some(0), Some(0)), "封鎖清單已關閉").status, Status::Warn);
+        assert_eq!(find(&r(Some(0), Some(1)), "仍會強制套用").status, Status::Ok);
+        assert_eq!(find(&r(None, None), "預設開啟").status, Status::Ok);
     }
 
     #[test]

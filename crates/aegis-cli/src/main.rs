@@ -1,4 +1,5 @@
 use aegis_core::env::ScanEnv;
+use aegis_core::feeds;
 use aegis_core::finding::{Severity, Verdict};
 use aegis_core::quarantine::Quarantine;
 use aegis_core::rules::{RuleSet, find_repo_root};
@@ -39,8 +40,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: QCmd,
     },
-    /// 編譯並檢查規則
+    /// 編譯並檢查規則，顯示威脅情資狀態
     Rules,
+    /// 立即下載最新威脅情資（LOLDrivers）。掃描時超過一天也會自動更新
+    Update,
+    /// 計算檔案的 SHA-256 與 Authenticode SHA-256，並比對 LOLDrivers
+    Hash { files: Vec<PathBuf> },
     /// Defender 健康檢查：即時防護、竄改防護、排除清單、ASR 規則等（只讀不改）
     Health {
         /// 一併列出狀態正常的項目
@@ -65,9 +70,12 @@ struct ScanArgs {
     /// 對所有檔案跑 YARA，不只可執行內容
     #[arg(long)]
     full: bool,
-    /// 只掃檔案，不檢查排程、Run 機碼、程序
+    /// 只掃檔案，不檢查排程、Run 機碼、程序、驅動
     #[arg(long)]
     files_only: bool,
+    /// 不連網更新威脅情資，只用本機現有資料
+    #[arg(long)]
+    offline: bool,
     /// 把完整結果寫成 JSON
     #[arg(long)]
     json: Option<PathBuf>,
@@ -84,7 +92,9 @@ impl ScanArgs {
             files: true,
             persistence: !self.files_only,
             processes: !self.files_only,
+            drivers: !self.files_only,
             use_cache: !self.no_cache,
+            update_feeds: !self.offline,
         }
     }
 }
@@ -125,8 +135,10 @@ fn main() -> Result<()> {
                 }
             }
             let ok = r.items.iter().filter(|i| i.status == aegis_core::defender::Status::Ok).count();
-            println!("
-整體：{}（正常 {ok} 項，加 --all 列出）。修正指令需以系統管理員執行，Aegis 不會自動修改設定。", r.worst().label());
+            println!(
+                "\n整體：{}（正常 {ok} 項，加 --all 列出）。修正指令需以系統管理員執行，Aegis 不會自動修改設定。",
+                r.worst().label()
+            );
             Ok(())
         }
         Cmd::Rules => {
@@ -138,6 +150,44 @@ fn main() -> Result<()> {
                 rules.path_patterns.len(),
                 rules.task_names.len(),
                 rules.known_dirs.len()
+            );
+            match feeds::load_drivers(&env) {
+                Some(f) => println!(
+                    "LOLDrivers：{} 個驅動、{} 個雜湊，{}更新（{}）",
+                    f.entries.len(),
+                    f.hash_count(),
+                    age_text(f.fetched_unix),
+                    feeds::loldrivers_path(&env).display()
+                ),
+                None => println!("LOLDrivers：尚未下載，請執行 aegis update"),
+            }
+            Ok(())
+        }
+        Cmd::Hash { files } => {
+            let feed = feeds::load_drivers(&env);
+            for f in files {
+                let data = std::fs::read(&f).with_context(|| format!("讀取 {}", f.display()))?;
+                let sha = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&data));
+                let auth = aegis_core::pe::authentihash_sha256(&data);
+                println!("{}", f.display());
+                println!("  SHA-256              {sha}");
+                println!("  Authenticode SHA-256 {}", auth.as_deref().unwrap_or("（不是 PE 檔）"));
+                if let Some((e, kind)) = feed.as_ref().and_then(|fd| fd.lookup(&sha, auth.as_deref())) {
+                    let what = if e.malicious { "惡意" } else { "有漏洞" };
+                    println!("  LOLDrivers：{what}驅動 {}（比對 {}）https://www.loldrivers.io/drivers/{}/", e.name, kind.label(), e.id);
+                }
+            }
+            Ok(())
+        }
+        Cmd::Update => {
+            eprintln!("下載 {} …", feeds::LOLDRIVERS_URL);
+            let s = feeds::update_drivers(&env)?;
+            println!(
+                "LOLDrivers 已更新：{} 個驅動（惡意 {}）、{} 個雜湊 → {}",
+                s.drivers,
+                s.malicious,
+                s.hashes,
+                feeds::loldrivers_path(&env).display()
             );
             Ok(())
         }
@@ -276,6 +326,17 @@ fn print_report(r: &ScanReport) {
         r.duration_ms as f64 / 1000.0,
         if s.cancelled { "（已取消，結果不完整）" } else { "" }
     );
+    if let Some(d) = &r.driver_stats {
+        let loaded = d.loaded.map_or("無法取得".to_string(), |n| n.to_string());
+        let feed = match d.feed_fetched_unix {
+            Some(t) => format!("LOLDrivers {} 個雜湊，{}更新", d.feed_hashes, age_text(t)),
+            None => "無 LOLDrivers 資料".into(),
+        };
+        println!(
+            "驅動 {} 個（已載入 {loaded}、比對 {}、檔案不存在 {}、無法讀取 {}），{feed}\n",
+            d.drivers, d.hashed, d.missing, d.errors
+        );
+    }
     for w in &r.warnings {
         println!("警告：{w}");
     }
@@ -301,6 +362,15 @@ fn write_json(path: &Option<PathBuf>, report: &ScanReport) -> Result<()> {
         println!("\n完整結果已寫入 {}", p.display());
     }
     Ok(())
+}
+
+fn age_text(fetched_unix: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let h = now.saturating_sub(fetched_unix) / 3600;
+    if h < 1 { "剛".into() } else if h < 48 { format!("{h} 小時前") } else { format!("{} 天前", h / 24) }
 }
 
 fn confirm(prompt: &str) -> Result<bool> {
