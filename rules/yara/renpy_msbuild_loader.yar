@@ -84,7 +84,7 @@ rule RenPyLure_ZeroPadded_Large
         and uint32(0) == 0 and uint32(4) == 0
         and uint32(0x100) == 0 and uint32(0x1000) == 0
         and uint32(0x10000) == 0 and uint32(0x100000) == 0
-        and uint32(filesize / 2) == 0
+        and uint32(filesize \ 2) == 0
 }
 
 rule RenPyLure_SetupPy_Bootstrap
@@ -92,7 +92,8 @@ rule RenPyLure_SetupPy_Bootstrap
     meta:
         description = "Ren'Py 啟動腳本被複製成 setup.py 搭配 Setup.exe 使用"
         severity = "low"
-        note = "比對內容是正常的 Ren'Py 啟動腳本，必須搭配檔名 setup.py 才有意義；掃描器應在外部檢查檔名"
+        note = "比對內容是正常的 Ren'Py 啟動腳本，必須搭配檔名 setup.py 才有意義"
+        filename = "setup.py"
     strings:
         $hdr   = "Tom Rothamel" ascii
         $boot  = "renpy.bootstrap" ascii
