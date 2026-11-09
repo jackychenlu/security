@@ -41,6 +41,12 @@ enum Cmd {
     },
     /// 編譯並檢查規則
     Rules,
+    /// Defender 健康檢查：即時防護、竄改防護、排除清單、ASR 規則等（只讀不改）
+    Health {
+        /// 一併列出狀態正常的項目
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -102,6 +108,25 @@ fn main() -> Result<()> {
         Cmd::Quarantine { cmd: QCmd::Restore { id } } => {
             let e = q.restore(&id)?;
             println!("已還原：{}", e.describe());
+            Ok(())
+        }
+        Cmd::Health { all } => {
+            let r = aegis_core::defender::check();
+            for i in &r.items {
+                if !all && i.status == aegis_core::defender::Status::Ok {
+                    continue;
+                }
+                println!("[{}] {}：{}", i.status.label(), i.area, i.title);
+                if !i.detail.is_empty() {
+                    println!("    {}", i.detail);
+                }
+                if let Some(fix) = &i.fix {
+                    println!("    修正：{fix}");
+                }
+            }
+            let ok = r.items.iter().filter(|i| i.status == aegis_core::defender::Status::Ok).count();
+            println!("
+整體：{}（正常 {ok} 項，加 --all 列出）。修正指令需以系統管理員執行，Aegis 不會自動修改設定。", r.worst().label());
             Ok(())
         }
         Cmd::Rules => {

@@ -1,6 +1,7 @@
 //! Aegis 防毒核心：掃描、判定、隔離與還原。
 
 pub mod cache;
+pub mod defender;
 pub mod env;
 pub mod finding;
 pub mod progress;

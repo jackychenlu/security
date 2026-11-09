@@ -2,6 +2,7 @@
 
 #![windows_subsystem = "windows"]
 
+use aegis_core::defender::{self, HealthReport, Status as HStatus};
 use aegis_core::env::ScanEnv;
 use aegis_core::finding::{Severity, Verdict};
 use aegis_core::progress::{ScanProgress, Snapshot, Stage};
@@ -37,6 +38,7 @@ fn install_cjk_font(ctx: &egui::Context) {
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Tab {
     Scan,
+    Health,
     Quarantine,
 }
 
@@ -63,6 +65,9 @@ struct App {
     messages: Vec<String>,
     quarantine_entries: Vec<Entry>,
     quarantine_msg: String,
+    health: Option<HealthReport>,
+    health_job: Option<JoinHandle<HealthReport>>,
+    health_show_ok: bool,
 }
 
 impl App {
@@ -89,6 +94,9 @@ impl App {
             messages: Vec::new(),
             quarantine_entries: Vec::new(),
             quarantine_msg: String::new(),
+            health: None,
+            health_job: None,
+            health_show_ok: false,
         };
         app.refresh_quarantine();
         app
@@ -128,6 +136,11 @@ impl App {
 
     /// 背景工作完成時收回結果。
     fn poll_jobs(&mut self) {
+        if self.health_job.as_ref().is_some_and(|h| h.is_finished())
+            && let Some(h) = self.health_job.take()
+        {
+            self.health = h.join().ok();
+        }
         if let Some(s) = &self.scan {
             self.last_snapshot = Some(s.progress.snapshot());
             if s.handle.is_finished() {
@@ -313,6 +326,53 @@ impl App {
         }
     }
 
+    fn ui_health(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let busy = self.health_job.is_some();
+            if ui.add_enabled(!busy, egui::Button::new(RichText::new("檢查 Defender").strong())).clicked() {
+                self.health_job = Some(std::thread::spawn(defender::check));
+            }
+            if busy {
+                ui.spinner();
+                ui.label("檢查中…");
+            }
+            ui.checkbox(&mut self.health_show_ok, "顯示正常項目");
+        });
+        ui.label(RichText::new("只讀取設定，不會修改。修正指令需以系統管理員身分在 PowerShell 執行，請自行判斷。").weak());
+        let Some(r) = &self.health else { return };
+        ui.separator();
+        ui.label(RichText::new(format!("整體：{}", r.worst().label())).strong().color(status_color(r.worst())));
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for (i, item) in r.items.iter().enumerate() {
+                if !self.health_show_ok && item.status == HStatus::Ok {
+                    continue;
+                }
+                ui.horizontal(|ui| {
+                    ui.colored_label(status_color(item.status), format!("[{}]", item.status.label()));
+                    ui.label(format!("{}：", item.area));
+                    if item.detail.is_empty() && item.fix.is_none() {
+                        ui.label(&item.title);
+                    } else {
+                        egui::CollapsingHeader::new(&item.title).id_salt(("health", i)).show(ui, |ui| {
+                            if !item.detail.is_empty() {
+                                ui.label(&item.detail);
+                            }
+                            if let Some(fix) = &item.fix {
+                                ui.horizontal(|ui| {
+                                    ui.label("修正：");
+                                    ui.code(fix);
+                                    if ui.small_button("複製").clicked() {
+                                        ui.ctx().copy_text(fix.clone());
+                                    }
+                                });
+                            }
+                        });
+                    }
+                });
+            }
+        });
+    }
+
     fn ui_quarantine(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if ui.button("重新整理").clicked() {
@@ -347,6 +407,16 @@ impl App {
             };
             self.refresh_quarantine();
         }
+    }
+}
+
+fn status_color(s: HStatus) -> Color32 {
+    match s {
+        HStatus::Risk => Color32::from_rgb(255, 80, 80),
+        HStatus::Warn => Color32::from_rgb(230, 200, 60),
+        HStatus::Info => Color32::from_rgb(120, 170, 255),
+        HStatus::Unknown => Color32::GRAY,
+        HStatus::Ok => Color32::LIGHT_GREEN,
     }
 }
 
@@ -389,13 +459,14 @@ fn fmt_secs(secs: f64) -> String {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_jobs();
-        if self.scan.is_some() || self.cleaning.is_some() {
+        if self.scan.is_some() || self.cleaning.is_some() || self.health_job.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(150));
         }
 
         egui::Panel::top("tabs").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::Scan, "掃描");
+                ui.selectable_value(&mut self.tab, Tab::Health, "Defender 健康檢查");
                 let label = format!("隔離區（{}）", self.quarantine_entries.len());
                 ui.selectable_value(&mut self.tab, Tab::Quarantine, label);
                 ui.separator();
@@ -414,6 +485,7 @@ impl eframe::App for App {
 
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::Scan => self.ui_scan(ui),
+            Tab::Health => self.ui_health(ui),
             Tab::Quarantine => self.ui_quarantine(ui),
         });
     }
