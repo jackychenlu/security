@@ -1,0 +1,72 @@
+{
+  "name": "renpy-fake-game-msbuild-loader",
+  "description": "偽裝 Ren'Py 遊戲的載入器：DLL 側載 → MSI → 假 .NET 專案 + MSBuild 常駐。詳見 docs/case-studies/renpy-fake-game-msbuild-loader.md",
+  "family": "unverified",
+  "confidence_notes": "雜湊與檔名為實機取得；C2 IP 為 Cloudflare 共用位址，只能當輔助指標。",
+  "hashes_sha256": [
+    { "sha256": "7123e1514b939b165985560057fe3c761440a9fff9783a3b84e861fd2888d4ab", "file": "Setup.exe", "role": "initial loader", "size": 104448 },
+    { "sha256": "5a2d8e648e3f4cbdcd32cbd2bb0ba48d10de32fe14042e201a8bb7088cefad79", "file": "setup.py", "role": "loader bootstrap script (near-copy of game .py)", "size": 8944 },
+    { "sha256": "d6d3a24c111b78f0f8928845fa5979ca2c21c8761b8ac959b536a3cd6ec06125", "file": "dtHcKLON4.exe", "role": "side-loading host (random name)", "size": 45696 },
+    { "sha256": "11f8692e0a3432edc1c35cde4a0f8de9f50bb567ff98a913365583afb6f2d441", "file": "MovaviTrackereow5.dll", "role": "side-loaded malicious DLL", "size": 224384 },
+    { "sha256": "b3976ba5394a699c1b57a6147d12a04196aacb339199cb0b48db86936181987b", "file": "wmp.dll", "role": "dropped by MSBuild stage into %TEMP%\\MSBuild_<hex>", "size": 10629120 },
+    { "sha256": "82c132bda20969cac1f85e4daaf9bbdd0c3fe23d24e5ae73f231884905857dde", "file": "ieframe.dll", "role": "dropped by MSBuild stage into %TEMP%\\MSBuild_<hex>", "size": 6281216 },
+    { "sha256": "9ac4e30bf419acf34eb11ff27924941505a5e8a20986561644ceae794523ac87", "file": "MSBuild.exe", "role": "bundled MSBuild in MicrosoftIdentityModelAbstractions package (signature not verified)", "size": 252312 },
+    { "sha256": "9db50ddab4741de2d1cc38a3848deb1f398f76bed50cec6e48259420c588e0fb", "file": "MSBuild.exe", "role": "bundled MSBuild in DataExportRunner package (signature not verified)", "size": 255904 }
+  ],
+  "benign_reference_hashes_sha256": [
+    { "sha256": "958dfec89d5e49a05c010b7929ba5e605b871f3232ce09f427505fbe666f6aed", "file": "hypnoticthrow.exe", "note": "誘餌套件內的遊戲啟動器，推測為正常 Ren'Py 啟動器，未驗證" },
+    { "sha256": "5b6b977565179d1f2b49ea3dc6e5433121f72be8e35202e8c80d68455532d7f9", "file": "hypnoticthrow.py", "note": "正常 Ren'Py 啟動腳本" }
+  ],
+  "network": [
+    { "type": "ipv4", "value": "172.67.156.72", "port": 443, "protocol": "tcp/https", "confidence": "low", "note": "Cloudflare 共用 IP" }
+  ],
+  "scheduled_tasks": [
+    { "name": "\\IndexSyncAgent", "action": "C:\\WINDOWS\\system32\\wscript.exe //B //NoLogo \"%LOCALAPPDATA%\\Microsoft\\Windows\\Caches\\MicrosoftIdentityModelAbstractions\\MicrosoftIdentityModelAbstractions.wsf\"" },
+    { "name": "\\NetHost", "action": "C:\\WINDOWS\\system32\\wscript.exe //B //NoLogo \"%LOCALAPPDATA%\\Microsoft\\Windows\\Caches\\DataExportRunner\\DataExportRunner.wsf\"" }
+  ],
+  "paths": {
+    "persistence_dirs": [
+      "%LOCALAPPDATA%\\Microsoft\\Windows\\Caches\\MicrosoftIdentityModelAbstractions",
+      "%LOCALAPPDATA%\\Microsoft\\Windows\\Caches\\DataExportRunner",
+      "%LOCALAPPDATA%\\Microsoft\\Windows\\INetCache\\MicrosoftIdentityModelAbstractions",
+      "%LOCALAPPDATA%\\Microsoft\\Windows\\INetCache\\DataExportRunner",
+      "%LOCALAPPDATA%\\Microsoft\\Windows\\WebCache\\MicrosoftIdentityModelAbstractions",
+      "%APPDATA%\\Microsoft\\Protect\\DataExportRunner",
+      "%LOCALAPPDATA%\\Renesas\\Electronics Driver Service",
+      "%LOCALAPPDATA%\\Intel\\Driver Support Assistant"
+    ],
+    "staging_dirs": [
+      "%LOCALAPPDATA%\\Temp\\tmp-29521-vltFvYtrT7z4",
+      "%LOCALAPPDATA%\\Temp\\mamfxqZV5CtpbMJX",
+      "%LOCALAPPDATA%\\Temp\\mamfxqLZ16olMWTg",
+      "%LOCALAPPDATA%\\Temp\\MSBuild_000015B8",
+      "%LOCALAPPDATA%\\Temp\\MSBuild_00000D24",
+      "%LOCALAPPDATA%\\Movavi\\Logs\\MovaviStatistics"
+    ]
+  },
+  "path_patterns_regex": [
+    { "pattern": "(?i)\\\\AppData\\\\Local\\\\Temp\\\\mamfxq[A-Za-z0-9]{10}\\\\mamfxq[A-Za-z0-9]{10}\\.msi$", "note": "MSI 投遞，目錄與檔名同前綴" },
+    { "pattern": "(?i)\\\\AppData\\\\Local\\\\Temp\\\\MSBuild_[0-9A-F]{8}\\\\(wmp|ieframe)\\.dll$", "note": "MSBuild 階段放出的假系統 DLL" },
+    { "pattern": "(?i)\\\\AppData\\\\Local\\\\Temp\\\\tmp-\\d+-[A-Za-z0-9]{12}\\\\MovaviTracker[a-z0-9]{4}\\.dll$", "note": "側載 DLL，比正常檔名多 4 碼後綴" },
+    { "pattern": "(?i)\\\\AppData\\\\(Local|Roaming)\\\\.*\\\\MSBuild\\.exe$", "note": "MSBuild 不該出現在使用者資料夾" },
+    { "pattern": "(?i)\\\\AppData\\\\(Local|Roaming)\\\\Microsoft\\\\(Windows\\\\(Caches|INetCache|WebCache)|Protect)\\\\[^\\\\]+\\\\[^\\\\]+\\.(wsf|csproj|resx)$", "note": "冒充系統快取目錄的假專案" }
+  ],
+  "lure_package_indicators": {
+    "file_names": ["Setup.exe", "setup.py", "data/.xJI", "data/libwin.rpa", "data/libpython.rpmc", "lib/python_x64.bin", "lib/python_x86.bin"],
+    "random_payload_example": "data/ZbVgesiLAObX.uW",
+    "zero_padded_files": [
+      { "file": "data/libpython.rpmc", "size": 339738624 },
+      { "file": "lib/python_x64.bin", "size": 343932928 },
+      { "file": "lib/python_x86.bin", "size": 137363456 }
+    ]
+  },
+  "string_indicators": [
+    "MSBUILDENABLEALLPROPERTYFUNCTIONS",
+    "MSBUILDDISABLENODEREUSE",
+    "/nodereuse:false",
+    "Pipeyard Analytics",
+    "Text3xf1",
+    "MicrosoftIdentityModelAbstractions",
+    "DataExportRunner"
+  ]
+}

@@ -1,0 +1,232 @@
+use aegis_core::env::ScanEnv;
+use aegis_core::finding::{Severity, Verdict};
+use aegis_core::quarantine::Quarantine;
+use aegis_core::rules::{RuleSet, find_repo_root};
+use aegis_core::{ScanOptions, ScanReport, clean, run_scan};
+use anyhow::{Context, Result, bail};
+use clap::{Args, Parser, Subcommand};
+use std::io::Write;
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(name = "aegis", version, about = "Aegis 防毒掃描器")]
+struct Cli {
+    /// 規則所在的 repo 根目錄（含 rules/yara、iocs）。預設自動往上尋找
+    #[arg(long, global = true)]
+    rules: Option<PathBuf>,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// 掃描並列出判定結果，不做任何變更
+    Scan(ScanArgs),
+    /// 掃描後隔離達到門檻的項目（可用 quarantine restore 還原）
+    Clean {
+        #[command(flatten)]
+        scan: ScanArgs,
+        /// 處理門檻：low / medium / high / critical
+        #[arg(long, default_value = "high")]
+        min_severity: String,
+        /// 不詢問直接執行
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 隔離區管理
+    Quarantine {
+        #[command(subcommand)]
+        cmd: QCmd,
+    },
+    /// 編譯並檢查規則
+    Rules,
+}
+
+#[derive(Subcommand)]
+enum QCmd {
+    /// 列出隔離項目
+    List,
+    /// 還原指定編號的隔離項目
+    Restore { id: String },
+}
+
+#[derive(Args, Clone)]
+struct ScanArgs {
+    /// 只掃這些路徑（可重複）；不指定則掃預設的使用者可寫入位置
+    #[arg(long = "path")]
+    paths: Vec<PathBuf>,
+    /// 對所有檔案跑 YARA，不只可執行內容
+    #[arg(long)]
+    full: bool,
+    /// 只掃檔案，不檢查排程、Run 機碼、程序
+    #[arg(long)]
+    files_only: bool,
+    /// 把完整結果寫成 JSON
+    #[arg(long)]
+    json: Option<PathBuf>,
+}
+
+impl ScanArgs {
+    fn options(&self) -> ScanOptions {
+        ScanOptions {
+            roots: (!self.paths.is_empty()).then(|| self.paths.clone()),
+            full: self.full,
+            files: true,
+            persistence: !self.files_only,
+            processes: !self.files_only,
+        }
+    }
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let env = ScanEnv::from_system();
+    let q = Quarantine::new(env.quarantine_root.clone());
+
+    match cli.cmd {
+        Cmd::Quarantine { cmd: QCmd::List } => {
+            let entries = q.list()?;
+            if entries.is_empty() {
+                println!("隔離區是空的（{}）", q.root().display());
+            }
+            for e in entries {
+                println!("{}  [{}]  {}  規則：{}", e.id, e.severity, e.describe(), e.rules.join(", "));
+            }
+            Ok(())
+        }
+        Cmd::Quarantine { cmd: QCmd::Restore { id } } => {
+            let e = q.restore(&id)?;
+            println!("已還原：{}", e.describe());
+            Ok(())
+        }
+        Cmd::Rules => {
+            let rules = load_rules(cli.rules.as_ref(), &env)?;
+            println!(
+                "規則載入成功：YARA {} 條、已知雜湊 {} 筆、路徑 IOC {} 條、排程 IOC {} 筆、已知目錄 {} 個",
+                rules.yara_rule_count,
+                rules.hashes.len(),
+                rules.path_patterns.len(),
+                rules.task_names.len(),
+                rules.known_dirs.len()
+            );
+            Ok(())
+        }
+        Cmd::Scan(args) => {
+            let rules = load_rules(cli.rules.as_ref(), &env)?;
+            let report = run_scan(&rules, &env, &args.options());
+            print_report(&report);
+            write_json(&args.json, &report)?;
+            Ok(())
+        }
+        Cmd::Clean { scan, min_severity, yes } => {
+            let min = Severity::parse(&min_severity).context("門檻只能是 low / medium / high / critical")?;
+            let rules = load_rules(cli.rules.as_ref(), &env)?;
+            let opts = scan.options();
+            let report = run_scan(&rules, &env, &opts);
+            print_report(&report);
+            write_json(&scan.json, &report)?;
+
+            let todo: Vec<&Verdict> = report.verdicts.iter().filter(|v| v.severity >= min).collect();
+            if todo.is_empty() {
+                println!("\n沒有強度達到「{min}」的項目，不需處理。");
+                return Ok(());
+            }
+            if !yes && !confirm(&format!("\n要處理上面 {} 個強度 ≥「{min}」的項目嗎？[y/N] ", todo.len()))? {
+                println!("已取消。");
+                return Ok(());
+            }
+            let outcome = clean(&report.verdicts, min, &q);
+            println!();
+            for (pid, name) in &outcome.terminated {
+                println!("已結束程序 {name} (pid {pid})");
+            }
+            for e in &outcome.isolated {
+                println!("已隔離 [{}] {}", e.id, e.describe());
+            }
+            if outcome.covered_by_parent > 0 {
+                println!("另有 {} 個項目隨所在目錄一起隔離", outcome.covered_by_parent);
+            }
+            for (what, why) in &outcome.failures {
+                println!("失敗：{what} — {why}");
+            }
+
+            println!("\n複查中…");
+            let after = run_scan(&rules, &env, &opts);
+            let left: Vec<&Verdict> = after.verdicts.iter().filter(|v| v.severity >= min).collect();
+            if left.is_empty() {
+                println!("複查完成：沒有殘留強度 ≥「{min}」的項目。");
+            } else {
+                println!("複查發現 {} 個殘留項目：", left.len());
+                for v in left {
+                    print_verdict(v);
+                }
+                bail!("清除未完成");
+            }
+            Ok(())
+        }
+    }
+}
+
+fn load_rules(root: Option<&PathBuf>, env: &ScanEnv) -> Result<RuleSet> {
+    let root = match root {
+        Some(r) => r.clone(),
+        None => find_repo_root().context("找不到規則目錄，請用 --rules 指定 repo 根目錄")?,
+    };
+    RuleSet::load(&root, env)
+}
+
+fn print_verdict(v: &Verdict) {
+    println!("[{}] {} {}", v.severity, v.target.kind_label(), v.target.display_path());
+    for f in &v.findings {
+        println!("    - {} ({})：{}", f.rule, f.severity, f.detail);
+    }
+}
+
+fn print_report(r: &ScanReport) {
+    println!("掃描範圍：");
+    for root in &r.roots {
+        println!("  {}", root.display());
+    }
+    let s = &r.file_stats;
+    println!(
+        "檔案 {} 個（YARA {}、雜湊 {}、無法讀取 {}），耗時 {:.1} 秒\n",
+        s.files_seen,
+        s.yara_scanned,
+        s.hashed,
+        s.errors,
+        r.duration_ms as f64 / 1000.0
+    );
+    for w in &r.warnings {
+        println!("警告：{w}");
+    }
+    if r.verdicts.is_empty() {
+        println!("沒有發現可疑項目。");
+    } else {
+        println!("發現 {} 個可疑項目：", r.verdicts.len());
+        for v in &r.verdicts {
+            print_verdict(v);
+        }
+    }
+    if !r.allowed.is_empty() {
+        println!("\n命中規則但在允許清單內（{} 個）：", r.allowed.len());
+        for a in &r.allowed {
+            println!("  {} — {}", a.verdict.target.display_path(), a.reason);
+        }
+    }
+}
+
+fn write_json(path: &Option<PathBuf>, report: &ScanReport) -> Result<()> {
+    if let Some(p) = path {
+        std::fs::write(p, serde_json::to_vec_pretty(report)?)?;
+        println!("\n完整結果已寫入 {}", p.display());
+    }
+    Ok(())
+}
+
+fn confirm(prompt: &str) -> Result<bool> {
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(matches!(line.trim(), "y" | "Y" | "yes"))
+}
