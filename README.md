@@ -13,6 +13,26 @@
 | [`iocs/`](iocs/) | 機器可讀的 IOC（JSON）：雜湊、路徑、路徑正規式、排程、網路 |
 | [`rules/yara/`](rules/yara/) | YARA 靜態規則 |
 
+## 掃描器（Rust）
+
+`crates/aegis-core` 是掃描與清除核心，`crates/aegis-cli` 是命令列程式。規則直接讀本 repo 的 `rules/` 與 `iocs/`。
+
+```
+cargo build --release
+target\release\aegis.exe rules                     # 編譯並檢查規則
+target\release\aegis.exe scan                      # 唯讀掃描，不做任何變更
+target\release\aegis.exe scan --path D:\Downloads  # 只掃指定路徑
+target\release\aegis.exe clean                     # 掃描後隔離強度 ≥ 高的項目（會先詢問）
+target\release\aegis.exe quarantine list           # 列出隔離項目
+target\release\aegis.exe quarantine restore <id>   # 還原
+```
+
+- 檢查範圍：YARA、已知雜湊、路徑 IOC、已知常駐目錄，加上 `detection-heuristics.md` 的 F1、F2、S1、S2、S4、S6、P1、P2、P6；常駐點包含排程、Run 機碼、啟動資料夾。
+- 清除一律先隔離（`%LOCALAPPDATA%\Aegis\Quarantine`），檔案加上 `.quarantine` 副檔名；排程與 Run 機碼會備份，可以還原。
+- 清除後會自動複查一次。
+- 誤判白名單在 `rules/allowlist.json`，內容對應 `triage-playbook.md` 的誤判白名單。
+- `cargo test` 包含端到端測試：用無害的假樣本跑完偵測、隔離、複查、還原整條流程。
+
 ## 案例
 
 - [偽裝 Ren'Py 遊戲的 MSBuild 載入器](docs/case-studies/renpy-fake-game-msbuild-loader.md)：DLL 側載 → MSI → 7 份假 .NET 專案 + MSBuild 常駐，使用二進位填充躲避掃描、timestomp、程序防結束。

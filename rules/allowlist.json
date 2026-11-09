@@ -1,0 +1,18 @@
+[
+  {
+    "path_regex": "(?i)\\\\AppData\\\\Local\\\\Temp\\\\bwp\\{?[0-9A-F-]{36}\\}?\\\\UnInstDaemon\\.exe",
+    "reason": "Microsoft Bing Wallpaper 的正常設計（triage-playbook 誤判白名單）"
+  },
+  {
+    "path_regex": "(?i)\\\\ProgramData\\\\CPUID Software\\\\sdk\\\\",
+    "reason": "CPU-Z SDK 驅動副本（triage-playbook 誤判白名單）"
+  },
+  {
+    "path_regex": "(?i)\\\\AppData\\\\Local\\\\Temp\\\\sqlite-[^\\\\]+-sqlitejdbc\\.dll$",
+    "reason": "Java sqlite-jdbc 每次啟動解壓的原生函式庫（triage-playbook 誤判白名單）"
+  },
+  {
+    "path_regex": "(?i)\\\\ProgramData\\\\Razer\\\\Installer\\\\",
+    "reason": "Razer 更新程式（triage-playbook 誤判白名單）"
+  }
+]
