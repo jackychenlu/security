@@ -2,6 +2,7 @@ use aegis_core::env::ScanEnv;
 use aegis_core::finding::{Severity, Verdict};
 use aegis_core::quarantine::Quarantine;
 use aegis_core::rules::{RuleSet, find_repo_root};
+use aegis_core::progress::{ScanProgress, Stage};
 use aegis_core::{ScanOptions, ScanReport, clean, run_scan};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -64,6 +65,9 @@ struct ScanArgs {
     /// 把完整結果寫成 JSON
     #[arg(long)]
     json: Option<PathBuf>,
+    /// 不使用增量快取，所有檔案重新掃描
+    #[arg(long)]
+    no_cache: bool,
 }
 
 impl ScanArgs {
@@ -74,6 +78,7 @@ impl ScanArgs {
             files: true,
             persistence: !self.files_only,
             processes: !self.files_only,
+            use_cache: !self.no_cache,
         }
     }
 }
@@ -113,7 +118,7 @@ fn main() -> Result<()> {
         }
         Cmd::Scan(args) => {
             let rules = load_rules(cli.rules.as_ref(), &env)?;
-            let report = run_scan(&rules, &env, &args.options());
+            let report = scan_with_progress(&rules, &env, &args.options());
             print_report(&report);
             write_json(&args.json, &report)?;
             Ok(())
@@ -122,7 +127,7 @@ fn main() -> Result<()> {
             let min = Severity::parse(&min_severity).context("門檻只能是 low / medium / high / critical")?;
             let rules = load_rules(cli.rules.as_ref(), &env)?;
             let opts = scan.options();
-            let report = run_scan(&rules, &env, &opts);
+            let report = scan_with_progress(&rules, &env, &opts);
             print_report(&report);
             write_json(&scan.json, &report)?;
 
@@ -151,7 +156,7 @@ fn main() -> Result<()> {
             }
 
             println!("\n複查中…");
-            let after = run_scan(&rules, &env, &opts);
+            let after = scan_with_progress(&rules, &env, &opts);
             let left: Vec<&Verdict> = after.verdicts.iter().filter(|v| v.severity >= min).collect();
             if left.is_empty() {
                 println!("複查完成：沒有殘留強度 ≥「{min}」的項目。");
@@ -165,6 +170,54 @@ fn main() -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// 掃描時在 stderr 顯示單行進度，每 300 毫秒更新。
+fn scan_with_progress(rules: &RuleSet, env: &ScanEnv, opts: &ScanOptions) -> ScanReport {
+    let progress = ScanProgress::new();
+    std::thread::scope(|s| {
+        let p = &progress;
+        let ticker = s.spawn(move || {
+            let mut last_len = 0usize;
+            while p.stage() != Stage::Done {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let line = progress_line(&p.snapshot());
+                let pad = last_len.saturating_sub(line.chars().count());
+                eprint!("\r{line}{}", " ".repeat(pad));
+                last_len = line.chars().count();
+            }
+            eprint!("\r{}\r", " ".repeat(last_len));
+        });
+        let report = run_scan(rules, env, opts, &progress);
+        let _ = ticker.join();
+        report
+    })
+}
+
+fn progress_line(s: &aegis_core::progress::Snapshot) -> String {
+    let mut line = format!("[{}] {:.0} 秒", s.stage.label(), s.elapsed_secs);
+    if matches!(s.stage, Stage::Enumerating | Stage::ScanningFiles) {
+        line.push_str(&format!("  檔案 {}/{}", s.files_done, s.files_total));
+        if s.stage == Stage::ScanningFiles {
+            line.push_str(&format!(" ({:.1}%)", s.fraction() * 100.0));
+        }
+        if s.files_cached > 0 {
+            line.push_str(&format!("  快取略過 {}", s.files_cached));
+        }
+        if let Some(eta) = s.eta_secs {
+            line.push_str(&format!("  剩餘約 {}:{:02}", eta as u64 / 60, eta as u64 % 60));
+        }
+    }
+    if s.findings > 0 {
+        line.push_str(&format!("  命中 {}", s.findings));
+    }
+    // 路徑只顯示結尾，避免換行
+    let cur: Vec<char> = s.current.chars().collect();
+    let tail: String = cur[cur.len().saturating_sub(50)..].iter().collect();
+    if !tail.is_empty() {
+        line.push_str(&format!("  …{tail}"));
+    }
+    line
 }
 
 fn load_rules(root: Option<&PathBuf>, env: &ScanEnv) -> Result<RuleSet> {
@@ -189,12 +242,14 @@ fn print_report(r: &ScanReport) {
     }
     let s = &r.file_stats;
     println!(
-        "檔案 {} 個（YARA {}、雜湊 {}、無法讀取 {}），耗時 {:.1} 秒\n",
+        "檔案 {} 個（快取略過 {}、YARA {}、雜湊 {}、無法讀取 {}），耗時 {:.1} 秒{}\n",
         s.files_seen,
+        s.files_cached,
         s.yara_scanned,
         s.hashed,
         s.errors,
-        r.duration_ms as f64 / 1000.0
+        r.duration_ms as f64 / 1000.0,
+        if s.cancelled { "（已取消，結果不完整）" } else { "" }
     );
     for w in &r.warnings {
         println!("警告：{w}");

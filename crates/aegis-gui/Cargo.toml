@@ -1,0 +1,9 @@
+[package]
+name = "aegis-gui"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+aegis-core = { version = "0.1.0", path = "../aegis-core" }
+anyhow = "1.0.104"
+eframe = "0.37.0"

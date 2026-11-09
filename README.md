@@ -15,10 +15,11 @@
 
 ## 掃描器（Rust）
 
-`crates/aegis-core` 是掃描與清除核心，`crates/aegis-cli` 是命令列程式。規則直接讀本 repo 的 `rules/` 與 `iocs/`。
+`crates/aegis-core` 是掃描與清除核心，`crates/aegis-cli` 是命令列程式，`crates/aegis-gui` 是圖形介面。規則直接讀本 repo 的 `rules/` 與 `iocs/`。
 
 ```
 cargo build --release
+target\release\aegis-gui.exe                       # 圖形介面：進度條、勾選隔離、隔離區還原
 target\release\aegis.exe rules                     # 編譯並檢查規則
 target\release\aegis.exe scan                      # 唯讀掃描，不做任何變更
 target\release\aegis.exe scan --path D:\Downloads  # 只掃指定路徑
@@ -30,6 +31,8 @@ target\release\aegis.exe quarantine restore <id>   # 還原
 - 檢查範圍：YARA、已知雜湊、路徑 IOC、已知常駐目錄，加上 `detection-heuristics.md` 的 F1、F2、S1、S2、S4、S6、P1、P2、P6；常駐點包含排程、Run 機碼、啟動資料夾。
 - 清除一律先隔離（`%LOCALAPPDATA%\Aegis\Quarantine`），檔案加上 `.quarantine` 副檔名；排程與 Run 機碼會備份，可以還原。
 - 清除後會自動複查一次。
+- 增量快取（`%LOCALAPPDATA%\Aegis\scan-cache.bin`）：乾淨且大小、修改時間都沒變的檔案下次跳過。規則檔任何變動、或快取超過 7 天就整份作廢重掃；有命中或讀取失敗的檔案從不快取。`--no-cache` 可強制全掃，只掃 `--path` 時只讀快取、不改寫。
+- 命令列掃描時會在同一行顯示階段、檔案數、百分比、預估剩餘時間。
 - 誤判白名單在 `rules/allowlist.json`，內容對應 `triage-playbook.md` 的誤判白名單。
 - `cargo test` 包含端到端測試：用無害的假樣本跑完偵測、隔離、複查、還原整條流程。
 
