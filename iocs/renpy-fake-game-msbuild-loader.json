@@ -2,10 +2,11 @@
   "name": "renpy-fake-game-msbuild-loader",
   "description": "偽裝 Ren'Py 遊戲的載入器：DLL 側載 → MSI → 假 .NET 專案 + MSBuild 常駐。詳見 docs/case-studies/renpy-fake-game-msbuild-loader.md",
   "family": "unverified",
-  "confidence_notes": "雜湊與檔名為實機取得；C2 IP 為 Cloudflare 共用位址，只能當輔助指標。",
+  "confidence_notes": "雜湊與檔名為實機取得；C2 IP 為 Cloudflare 共用位址，只能當輔助指標。散布站每次下載重新打包：Setup.exe、setup.py 兩次取樣雜湊相同；libwin.rpa 兩次大小相同，但第一次的雜湊沒有記錄，是否固定未驗證；payload 與設定檔每次不同。第二層側載組可能含合法簽章原檔，雜湊放在 stage2_unverified_hashes_sha256，不進掃描比對。",
   "hashes_sha256": [
     { "sha256": "7123e1514b939b165985560057fe3c761440a9fff9783a3b84e861fd2888d4ab", "file": "Setup.exe", "role": "initial loader", "size": 104448 },
     { "sha256": "5a2d8e648e3f4cbdcd32cbd2bb0ba48d10de32fe14042e201a8bb7088cefad79", "file": "setup.py", "role": "loader bootstrap script (near-copy of game .py)", "size": 8944 },
+    { "sha256": "475d6e079955be683e2ecf4bee6c8e14260ba68865cbb298a951e2bef7c7b182", "file": "data/libwin.rpa", "role": "RPA-3.0 archive holding the loader script (script.rpyc)", "size": 146668 },
     { "sha256": "d6d3a24c111b78f0f8928845fa5979ca2c21c8761b8ac959b536a3cd6ec06125", "file": "dtHcKLON4.exe", "role": "side-loading host (random name)", "size": 45696 },
     { "sha256": "11f8692e0a3432edc1c35cde4a0f8de9f50bb567ff98a913365583afb6f2d441", "file": "MovaviTrackereow5.dll", "role": "side-loaded malicious DLL", "size": 224384 },
     { "sha256": "b3976ba5394a699c1b57a6147d12a04196aacb339199cb0b48db86936181987b", "file": "wmp.dll", "role": "dropped by MSBuild stage into %TEMP%\\MSBuild_<hex>", "size": 10629120 },
@@ -17,9 +18,32 @@
     { "sha256": "958dfec89d5e49a05c010b7929ba5e605b871f3232ce09f427505fbe666f6aed", "file": "hypnoticthrow.exe", "note": "誘餌套件內的遊戲啟動器，推測為正常 Ren'Py 啟動器，未驗證" },
     { "sha256": "5b6b977565179d1f2b49ea3dc6e5433121f72be8e35202e8c80d68455532d7f9", "file": "hypnoticthrow.py", "note": "正常 Ren'Py 啟動腳本" }
   ],
-  "network": [
-    { "type": "ipv4", "value": "172.67.156.72", "port": 443, "protocol": "tcp/https", "confidence": "low", "note": "Cloudflare 共用 IP" }
+  "stage2_unverified_hashes_sha256": [
+    { "sha256": "760a0534ffe84d62c06967b45e0da7f455238e559a61a8de535986244164dff9", "file": "3ohD2EbSH.exe", "role": "side-loading host, presumably renamed TortoiseSVN binary (signature not verified)", "size": 404144 },
+    { "sha256": "ff65678be3b69f96f5ab3ee59b1f495cb11b3eb9a374b4a29e4e86be60d59d53", "file": "libapr_tsvn32.dll", "role": "suspected malicious side-loaded DLL (size anomalous, not verified)", "size": 3140096 },
+    { "sha256": "087ef757cac471df2d80e676c04285aa90a91882396563b9dc30aee1f5667295", "file": "libapr_tsvn32zedasimo.dll", "role": "suspected renamed original libapr for DLL proxying (not verified)", "size": 193200 },
+    { "sha256": "16980c0d496b3fbf23da7da506b46dfec9c83700c94790c5f51c562bcf990adb", "file": "libsvn_tsvn32.dll", "role": "TortoiseSVN companion", "size": 6755504 },
+    { "sha256": "412908335ff57642b4b0189fe6fab8745e2e7805508a94421bcddbc14546e9a3", "file": "libaprutil_tsvn32.dll", "role": "TortoiseSVN companion", "size": 242352 },
+    { "sha256": "caf57a97a0acf50ac6a37ec0e3b82fab50f0607fb187cd3ab35c22521117287b", "file": "intl3_tsvn32.dll", "role": "TortoiseSVN companion", "size": 58544 },
+    { "sha256": "53c261f61dfdbe02a3a9fd106b00943488669380c688b39e20d7b7d71bfd5746", "file": "libsasl32.dll", "role": "TortoiseSVN companion", "size": 80048 },
+    { "sha256": "718812adb0d669eea9606432202371e358c7de6cdeafeddad222c36ae0d3f263", "file": "MSVCP140.dll", "role": "VC++ runtime", "size": 449640 },
+    { "sha256": "09d1e604e8cdd06176fcc3d3698861be20638a4391f9f2d9e23f868c1576ca94", "file": "VCRUNTIME140.dll", "role": "VC++ runtime", "size": 90216 }
   ],
+  "per_download_samples_sha256": [
+    { "sha256": "4a2b89f70fe2837b11832a7f3469503d6b0a1a2bc81635f5b8e0b886afda34f1", "file": "Saimin_Ippon_hypnoticthrow_[Part_1-3]_[K_Archive_win_721281.zip", "size": 775570397, "note": "第二次取樣的誘餌壓縮檔；每次下載內容不同" },
+    { "sha256": "2febb3099606168d14234b644b89a3391be8c24111e48ae31af7595a48aed999", "file": "data/Zvch1lCyX89J.Xx", "size": 11414750, "note": "加密 payload（第二次取樣）" },
+    { "sha256": "745e37813ab3f2d89c341f5a0f983450ca036e828e221049b6751d46e6aaabf6", "file": "data/.Fsf", "size": 380, "note": "Base64 + XOR 的 JSON 設定（第二次取樣）" }
+  ],
+  "network": [
+    { "type": "ipv4", "value": "172.67.156.72", "port": 443, "protocol": "tcp/https", "confidence": "low", "note": "Cloudflare 共用 IP" },
+    { "type": "domain", "value": "pingstatus.click", "protocol": "https", "confidence": "high", "note": "載入器回報網域，子網域是受害者 MAC 位址 12 碼 hex；只記錄，未連線" },
+    { "type": "domain", "value": "cd341f654f74b98ebc8ede2d0836.192169540.com", "protocol": "https", "confidence": "medium", "note": "第二次取樣的下載來源（Zone.Identifier HostUrl），子網域可能每次不同；只記錄，未連線" }
+  ],
+  "sandbox_evasion": {
+    "registry": "HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS (SystemManufacturer, SystemProductName)",
+    "blacklist": ["virtual", "vbox", "vmware", "vsphere", "kvm", "qemu", "xen", "bochs", "bhyve", "hyper-v", "hyperv", "parallels", "proxmox", "citrix", "oracle", "innotek", "docker", "nutanix", "openstack", "kubernetes", "vagrant", "amazon", "ec2", "google", "azure", "aws", "digitalocean", "digital ocean", "linode", "vultr", "alibaba", "tencent", "red hat", "sandbox", "cloud", "shadow pc"],
+    "skip_condition": "設定 snd_bx 為 true，或 data/ignore.txt 存在"
+  },
   "scheduled_tasks": [
     { "name": "\\IndexSyncAgent", "action": "C:\\WINDOWS\\system32\\wscript.exe //B //NoLogo \"%LOCALAPPDATA%\\Microsoft\\Windows\\Caches\\MicrosoftIdentityModelAbstractions\\MicrosoftIdentityModelAbstractions.wsf\"" },
     { "name": "\\NetHost", "action": "C:\\WINDOWS\\system32\\wscript.exe //B //NoLogo \"%LOCALAPPDATA%\\Microsoft\\Windows\\Caches\\DataExportRunner\\DataExportRunner.wsf\"" }
@@ -48,12 +72,15 @@
     { "pattern": "(?i)\\\\AppData\\\\Local\\\\Temp\\\\mamfxq[A-Za-z0-9]{10}\\\\mamfxq[A-Za-z0-9]{10}\\.msi$", "note": "MSI 投遞，目錄與檔名同前綴" },
     { "pattern": "(?i)\\\\AppData\\\\Local\\\\Temp\\\\MSBuild_[0-9A-F]{8}\\\\(wmp|ieframe)\\.dll$", "note": "MSBuild 階段放出的假系統 DLL" },
     { "pattern": "(?i)\\\\AppData\\\\Local\\\\Temp\\\\tmp-\\d+-[A-Za-z0-9]{12}\\\\MovaviTracker[a-z0-9]{4}\\.dll$", "note": "側載 DLL，比正常檔名多 4 碼後綴" },
+    { "pattern": "(?i)\\\\AppData\\\\Local\\\\Temp\\\\tmp-\\d+-[A-Za-z0-9]{12}\\\\libapr_tsvn32[a-z0-9]*\\.dll$", "note": "TortoiseSVN 變種的側載組：疑似惡意的 libapr_tsvn32.dll（佔用原名）與改名加後綴的原版，兩者都不該出現在 Temp 的 tmp-* 目錄" },
     { "pattern": "(?i)\\\\AppData\\\\(Local|Roaming)\\\\.*\\\\MSBuild\\.exe$", "note": "MSBuild 不該出現在使用者資料夾" },
     { "pattern": "(?i)\\\\AppData\\\\(Local|Roaming)\\\\Microsoft\\\\(Windows\\\\(Caches|INetCache|WebCache)|Protect)\\\\[^\\\\]+\\\\[^\\\\]+\\.(wsf|csproj|resx)$", "note": "冒充系統快取目錄的假專案" }
   ],
   "lure_package_indicators": {
     "file_names": ["Setup.exe", "setup.py", "data/.xJI", "data/libwin.rpa", "data/libpython.rpmc", "lib/python_x64.bin", "lib/python_x86.bin"],
-    "random_payload_example": "data/ZbVgesiLAObX.uW",
+    "random_payload_examples": ["data/ZbVgesiLAObX.uW", "data/Zvch1lCyX89J.Xx"],
+    "config_file_examples": ["data/.xJI", "data/.Fsf"],
+    "config_json_keys": ["file_nm", "pasw", "exc_fl", "snd_bx", "pb_s", "hash", "tg_s", "ct_s"],
     "zero_padded_files": [
       { "file": "data/libpython.rpmc", "size": 339738624 },
       { "file": "lib/python_x64.bin", "size": 343932928 },
@@ -67,6 +94,11 @@
     "Pipeyard Analytics",
     "Text3xf1",
     "MicrosoftIdentityModelAbstractions",
-    "DataExportRunner"
+    "DataExportRunner",
+    "pingstatus.click",
+    "extract_and_run",
+    "forfiles.exe",
+    "ZoneId=0",
+    "HARDWARE\\DESCRIPTION\\System\\BIOS"
   ]
 }
