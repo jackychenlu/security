@@ -48,7 +48,7 @@
 ### P7. forfiles 間接啟動暫存目錄裡的程式 — 高
 - 條件：`forfiles.exe` 的命令列含 `/c "cmd /c call @path"`（或 `ren @file … & call …`），且 `/p` 指向 `%TEMP%` 底下的新目錄；父程序是 `pythonw.exe`／`python.exe`／Ren'Py 遊戲執行檔時直接判高。
 - 意義：用 forfiles 當跳板，讓第二層的父程序變成系統程式（T1202）。
-- 來源：[renpy-fake-game-msbuild-loader](case-studies/renpy-fake-game-msbuild-loader.md)（第二次取樣的載入器腳本）
+- 來源：[renpy-fake-game-msbuild-loader](case-studies/renpy-fake-game-msbuild-loader.md)（第二次取樣載入器腳本的靜態分析，兩種命令列寫法都出自腳本；執行時的程序樹未觀察）
 - 誤判：少見。forfiles 的正常用途是批次清理舊檔，`/c` 通常是 `del`、`echo`，不會 `call` 暫存目錄裡的執行檔。
 
 ## 常駐
@@ -104,7 +104,8 @@
 
 ### F3. DLL 側載組合 — 中
 - 條件：`%TEMP%` 的新目錄中有一支隨機名稱的 exe 搭配大量第三方 DLL，其中一個 DLL 名稱是已知 DLL 名稱加上隨機後綴（如 `MovaviTracker` + `eow5`、`libapr_tsvn32` + `zedasimo`）。
-- 本案兩次取樣：Movavi（exe 45 KB）、TortoiseSVN（exe 404 KB），偽裝對象會換，宿主 exe 不一定小。TortoiseSVN 變種疑似 DLL 代理：惡意 DLL 佔用原名（3.1 MB，大小異常），原版改名加後綴放在旁邊。
+- 本案兩次取樣：Movavi（exe 45 KB）、TortoiseSVN（exe 404 KB），偽裝對象會換，宿主 exe 不一定小。
+- **加後綴的不一定是惡意的那個**：Movavi 組是加後綴的 DLL 惡意；TortoiseSVN 組疑似 DLL 代理，惡意 DLL 佔用原名（3.1 MB，大小異常），加後綴的是改名藏起來的原版（未驗證）。命中時要把整組（宿主 exe + 同目錄 DLL）一起處理，不能只隔離加後綴的檔案。
 - 實作：維護常見側載宿主（合法簽章 exe）與其預期 DLL 清單；比對時發現多出的、未簽章的 DLL，或同名 DLL 大小與已知版本差距過大就標記。
 - 誤判：`tmp-<數字>-<12 碼>` 是 Node.js `tmp` 套件的標準命名，Electron／Node 程式也會產生同格式目錄。**只看目錄名不能判黑**，要搭配「隨機名 exe + 後綴 DLL」或 F5、P7。
 
@@ -115,13 +116,14 @@
 ### F5. 落地檔偽造 ZoneId=0 — 高
 - 條件：檔案帶 `:Zone.Identifier` 替代資料串流，內容 `ZoneId=0`（本機電腦），尤其整個新目錄的檔案都有。
 - 意義：從網路下載的檔案是 `ZoneId=3`；真正的本機檔案根本沒有這個串流。主動寫 `ZoneId=0` 只有一個目的：把下載來的檔案偽裝成本機檔案，繞過 Mark-of-the-Web 與 SmartScreen（T1553.005）。
-- 本案：載入器解出第二層時，對每個檔案都寫 `ZoneId=0`。
+- 本案：載入器解出第二層時，對每個檔案都寫 `ZoneId=0`（第二次取樣載入器腳本的靜態分析，落地檔未實際觀察）。
 - 實作：掃描時列舉 ADS（`FindFirstStreamW`）讀取 `Zone.Identifier`；只需檢查可執行內容。
 - 誤判：極少。少數解壓工具會傳播來源 zip 的 Zone 資訊，但寫的是 3，不會是 0。
 
 ### F6. Ren'Py 腳本封包含系統操作程式碼 — 高
 - 條件：`.rpa` 內的 `.rpyc`（zlib 壓縮的 pickle）解壓後，字串常數同時出現下列兩組以上：`subprocess`／`forfiles.exe`、`Zone.Identifier`、`HARDWARE\DESCRIPTION\System\BIOS`、`requests.get`、對 `data/` 點開頭檔案做 Base64 + XOR。
 - 意義：正常的視覺小說腳本只處理畫面、對話、存檔，不會啟動外部程式、讀 BIOS、改 ADS。
+- 本案：第二次取樣的 `data/libwin.rpa` → `script.rpyc` 全部符合。第一次取樣的腳本沒有解開。
 - 實作：**不可以用 pickle 還原 `.rpyc`**（還原本身就能執行任意程式碼）。只解 zlib，再用 opcode 掃描（如 `pickletools.genops` 的作法）取出字串常數比對。YARA 直接比對 `.rpa` 看不到這些字串，因為內容是壓縮的。
 - 誤判：Ren'Py 引擎自帶的 `renpy/` 原始碼會用 `subprocess`、`ctypes`（文字轉語音、DPI），但那些是 `.py`，不在遊戲的 `.rpa` 裡。
 
@@ -129,7 +131,7 @@
 
 ### N1. 子網域是 MAC 位址的回報請求 — 中
 - 條件：DNS 查詢或 HTTPS SNI 的最左層標籤正好是 12 碼小寫十六進位，且等於本機某張網卡的 MAC 位址。
-- 本案：`https://<MAC>.pingstatus.click/?id=…&data[hash]=…`，由 Ren'Py 程序（`pythonw.exe`）發出。`pingstatus.click` 本身列在 IOC，命中即為高。
+- 本案：`https://<MAC>.pingstatus.click/?id=…&data[hash]=…`，由 Ren'Py 程序（`pythonw.exe`）發出；`<MAC>` 以 `:012x` 格式化，固定 12 碼小寫、不足補零。`pingstatus.click` 本身列在 IOC，命中即為高。來源是第二次取樣載入器腳本的靜態分析，網路流量未實際觀察。
 - 誤判：少數裝置管理、授權服務會用硬體 ID 當子網域，但不會由遊戲程序發出。
 
 ## 評分範例
@@ -138,14 +140,17 @@
 
 | 時間 | 觸發規則 | 累計判定 |
 |---|---|---|
-| 解壓縮誘餌套件 | F1（×3）、F2、F6 | F6 單條即高：解壓後掃描時就能攔截，不該等到執行 |
-| 16:50:53 | P7、F5、F3、N1 | 高（P7、F5 單條即可）：可在側載階段攔截 |
+| 解壓縮誘餌套件 | F1（×3）、F2、F6 | 已實作的 F1、F2 + F2-data 即可到高；F6 實作後單條即高 |
+| 16:50:53 | F3 | 中 + 中 → 高：可在側載階段攔截 |
+| 第二層落地（依第二次取樣的載入器腳本推定，第一次感染未觀察） | P7、F5、N1 | P7、F5 單條即高 |
 | 17:02:57 | F4 | — |
 | 17:02:58 | S4、S5、S6、S3 | 高 |
 | 17:04:03 | S1、S2 | 高（單條即可） |
 | 17:04+ | P1、P2、P3 | 高（單條即可） |
 | 執行期 | P4、P5、P6 | 高 |
 
-理想的攔截點在**解壓縮時（F1 + F2 + F6）**，也就是使用者還沒執行之前。
+理想的攔截點在**解壓縮時（F1 + F2，以及實作後的 F6）**，也就是使用者還沒執行之前。
+
+掃描器目前實作的規則列在 README「檢查範圍」；P7、F5、F6、N1 尚未實作，表中涉及它們的判定是規則實作後的預期。
 
 這個載入器在虛擬機裡會直接結束（BIOS 字串比對），所以公開沙盒「沒看到異常」不能當成無害的證據；靜態規則（F2、F6、已知雜湊）不受影響。

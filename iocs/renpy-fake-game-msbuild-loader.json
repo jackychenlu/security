@@ -2,7 +2,7 @@
   "name": "renpy-fake-game-msbuild-loader",
   "description": "偽裝 Ren'Py 遊戲的載入器：DLL 側載 → MSI → 假 .NET 專案 + MSBuild 常駐。詳見 docs/case-studies/renpy-fake-game-msbuild-loader.md",
   "family": "unverified",
-  "confidence_notes": "雜湊與檔名為實機取得；C2 IP 為 Cloudflare 共用位址，只能當輔助指標。散布站每次下載重新打包：Setup.exe、setup.py、libwin.rpa 固定，payload 與設定檔每次不同。第二層側載組可能含合法簽章原檔，雜湊放在 stage2_unverified_hashes_sha256，不進掃描比對。",
+  "confidence_notes": "雜湊與檔名為實機取得；C2 IP 為 Cloudflare 共用位址，只能當輔助指標。散布站每次下載重新打包：Setup.exe、setup.py 兩次取樣雜湊相同；libwin.rpa 兩次大小相同，但第一次的雜湊沒有記錄，是否固定未驗證；payload 與設定檔每次不同。第二層側載組可能含合法簽章原檔，雜湊放在 stage2_unverified_hashes_sha256，不進掃描比對。",
   "hashes_sha256": [
     { "sha256": "7123e1514b939b165985560057fe3c761440a9fff9783a3b84e861fd2888d4ab", "file": "Setup.exe", "role": "initial loader", "size": 104448 },
     { "sha256": "5a2d8e648e3f4cbdcd32cbd2bb0ba48d10de32fe14042e201a8bb7088cefad79", "file": "setup.py", "role": "loader bootstrap script (near-copy of game .py)", "size": 8944 },
@@ -72,7 +72,7 @@
     { "pattern": "(?i)\\\\AppData\\\\Local\\\\Temp\\\\mamfxq[A-Za-z0-9]{10}\\\\mamfxq[A-Za-z0-9]{10}\\.msi$", "note": "MSI 投遞，目錄與檔名同前綴" },
     { "pattern": "(?i)\\\\AppData\\\\Local\\\\Temp\\\\MSBuild_[0-9A-F]{8}\\\\(wmp|ieframe)\\.dll$", "note": "MSBuild 階段放出的假系統 DLL" },
     { "pattern": "(?i)\\\\AppData\\\\Local\\\\Temp\\\\tmp-\\d+-[A-Za-z0-9]{12}\\\\MovaviTracker[a-z0-9]{4}\\.dll$", "note": "側載 DLL，比正常檔名多 4 碼後綴" },
-    { "pattern": "(?i)\\\\AppData\\\\Local\\\\Temp\\\\tmp-\\d+-[A-Za-z0-9]{12}\\\\libapr_tsvn32[a-z0-9]{4,}\\.dll$", "note": "TortoiseSVN 變種：原版 libapr 改名加後綴，供惡意 DLL 代理轉呼叫" },
+    { "pattern": "(?i)\\\\AppData\\\\Local\\\\Temp\\\\tmp-\\d+-[A-Za-z0-9]{12}\\\\libapr_tsvn32[a-z0-9]*\\.dll$", "note": "TortoiseSVN 變種的側載組：疑似惡意的 libapr_tsvn32.dll（佔用原名）與改名加後綴的原版，兩者都不該出現在 Temp 的 tmp-* 目錄" },
     { "pattern": "(?i)\\\\AppData\\\\(Local|Roaming)\\\\.*\\\\MSBuild\\.exe$", "note": "MSBuild 不該出現在使用者資料夾" },
     { "pattern": "(?i)\\\\AppData\\\\(Local|Roaming)\\\\Microsoft\\\\(Windows\\\\(Caches|INetCache|WebCache)|Protect)\\\\[^\\\\]+\\\\[^\\\\]+\\.(wsf|csproj|resx)$", "note": "冒充系統快取目錄的假專案" }
   ],

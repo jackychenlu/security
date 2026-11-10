@@ -108,7 +108,6 @@ rule RenPyMSBuildLoader_KnownHashes
         severity = "critical"
     condition:
         (filesize == 104448   and hash.sha256(0, filesize) == "7123e1514b939b165985560057fe3c761440a9fff9783a3b84e861fd2888d4ab") or
-        (filesize == 146668   and hash.sha256(0, filesize) == "475d6e079955be683e2ecf4bee6c8e14260ba68865cbb298a951e2bef7c7b182") or
         (filesize == 45696    and hash.sha256(0, filesize) == "d6d3a24c111b78f0f8928845fa5979ca2c21c8761b8ac959b536a3cd6ec06125") or
         (filesize == 224384   and hash.sha256(0, filesize) == "11f8692e0a3432edc1c35cde4a0f8de9f50bb567ff98a913365583afb6f2d441") or
         (filesize == 10629120 and hash.sha256(0, filesize) == "b3976ba5394a699c1b57a6147d12a04196aacb339199cb0b48db86936181987b") or
