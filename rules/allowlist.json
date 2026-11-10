@@ -14,5 +14,13 @@
   {
     "path_regex": "(?i)\\\\ProgramData\\\\Razer\\\\Installer\\\\",
     "reason": "Razer 更新程式（triage-playbook 誤判白名單）"
+  },
+  {
+    "path_regex": "(?i)\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-[^\\\\]+\\\\pytest-\\d+\\\\[^\\\\]+\\\\sparse\\.img$",
+    "reason": "pytest 測試建立的稀疏檔（triage-playbook 誤判白名單）"
+  },
+  {
+    "path_regex": "(?i)\\\\AppData\\\\Local\\\\LineCall\\\\Data\\\\sound\\\\?$",
+    "reason": "LINE 通話音效檔，安裝時就是唯讀（triage-playbook 誤判白名單）"
   }
 ]

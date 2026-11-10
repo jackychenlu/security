@@ -4,15 +4,22 @@
 IOC 機器可讀版見 [`iocs/renpy-fake-game-msbuild-loader.json`](../../iocs/renpy-fake-game-msbuild-loader.json)，
 偵測規則見 [`rules/yara/renpy_msbuild_loader.yar`](../../rules/yara/renpy_msbuild_loader.yar) 與 [`detection-heuristics.md`](../detection-heuristics.md)。
 
-> **家族歸屬未驗證。** 手法與公開報告中「假 Ren'Py 遊戲散布竊密木馬」的模式相符，但 payload 沒有解開，無法確定最終是哪個家族（Lumma、ACR 等都只是推測）。
+> **家族歸屬未驗證。** 手法與公開報告中「假 Ren'Py 遊戲散布竊密木馬」的模式相符。最終 payload 由第二層從網路下載，不在誘餌套件裡，本地無法確定是哪個家族。
+> 公開沙盒對同一個 `Setup.exe` 的結果不一致：ANY.RUN 一次執行標出 BlankGrabber、AgentTesla、MillenniumRAT；Triage 兩次只看到載入鏈；Malwarebytes 對同類活動的報告是 Amatera Stealer（也出現過 Lumma、HijackLoader）。原因之一是載入器會偵測虛擬機（見「第二次取樣」）。
+
+本案有兩次取樣：第一次是實機感染後的現場（下面「時間軸」到「清除步驟」），第二次是之後從同一散布站重新下載的誘餌套件，只做靜態分析（見[第二次取樣](#第二次取樣tortoisesvn-變種)）。
 
 ## 攻擊鏈總覽
 
 ```
 Setup.exe (偽 Ren'Py 啟動器)
-  └─ 載入 data/libwin.rpa → 用 data/.xJI 解 data/ZbVgesiLAObX.uW
-       └─ %TEMP%\tmp-<n>-<rand>\  (合法簽章程式 + DLL 側載)
-            dtHcKLON4.exe + MovaviTrackereow5.dll
+  └─ 載入 data/libwin.rpa → BIOS 字串比對虛擬機，命中就結束
+       └─ 用 data/.<rand> 設定檔解 data/<rand>.<rand>（記憶體內 XOR → zip）
+            └─ %TEMP%\tmp-<5 位數字>-<12 碼>\  (寫入 ZoneId=0 偽造來源，forfiles.exe 啟動)
+                 合法簽章程式 + DLL 側載：
+                   第一次：dtHcKLON4.exe + MovaviTrackereow5.dll
+                   第二次：3ohD2EbSH.exe + libapr_tsvn32.dll（TortoiseSVN）
+                 同時回報 https://<MAC>.pingstatus.click/
               └─ 下載 2 個 .msi 到 %TEMP%\mamfxq<rand>\
                    └─ 在 7 個路徑放置「假 .NET 專案」常駐包
                         └─ 排程 IndexSyncAgent / NetHost
@@ -125,10 +132,62 @@ Resources.resx                 ← 16–17 MB，加密 payload
 
 ### 6. 推測但未觀察到的行為
 
-依此類載入器的慣例，最終 payload 很可能是竊密木馬（瀏覽器密碼／Cookie、Discord token、加密錢包、`.env` 等明文金鑰）。本案中：
+最終 payload 很可能是竊密木馬。ANY.RUN 對同一個 `Setup.exe` 的一次執行觀察到：瀏覽器密碼與 Cookie、加密錢包擴充功能、Discord／Telegram 資料、螢幕截圖、剪貼簿，經 Telegram Bot API 外傳，並加入 Defender 排除、關閉即時防護。**單一來源，未驗證**；同一雜湊的其他沙盒執行沒有看到竊取行為。
+
+本機觀察：
+- 感染隔天 Facebook 帳號在沒有輸入密碼的情況下被登入並自動發訊息，符合 Cookie（工作階段）被竊。
 - Discord `discord_desktop_core/index.js` **沒有**被注入（42 bytes 原版）。
-- 沒有發現新增瀏覽器擴充功能、Run 機碼、啟動資料夾項目、服務、IFEO。
-- 沒能檢查：WMI 事件訂閱、Defender 排除清單（需管理員）。
+- 沒有發現新增瀏覽器擴充功能、Run 機碼、啟動資料夾項目、服務、IFEO、WMI 事件訂閱。
+- Defender 排除清單（管理員查詢）沒有惡意項目，即時防護未被關閉。
+
+## 第二次取樣（TortoiseSVN 變種）
+
+從同一散布站重新下載誘餌套件，只做靜態分析：不執行任何檔案；RPA 索引用不解析任何類別的 pickle 讀取器讀取，`.rpyc` 只掃 opcode 取字串常數；payload 只在記憶體內解密並列出 zip 目錄，沒有寫到磁碟。
+
+### 散布站每次下載都重新打包
+
+| | 第一次 | 第二次 |
+|---|---|---|
+| `Setup.exe`、`setup.py` | `7123e151…`、`5a2d8e64…` | **相同** |
+| `data/libwin.rpa` | 146,668 bytes | 大小相同 |
+| 加密 payload | `ZbVgesiLAObX.uW`，24.9 MB | `Zvch1lCyX89J.Xx`，11.4 MB |
+| 設定檔 | `.xJI`，388 bytes | `.Fsf`，380 bytes |
+| `lib/python_x86.bin` | 137 MB | 60.8 MB |
+| 第二層偽裝 | Movavi | TortoiseSVN |
+
+zip 內 `data/`、`lib/` 的時間戳與下載時間吻合（推測是 UTC），Zone.Identifier 的 `HostUrl` 指向一個亂數子網域（見 IOC `network`）。
+**偵測意義**：`Setup.exe`、`setup.py`、`libwin.rpa` 的雜湊可當穩定指標；payload 與設定檔每次不同，雜湊比對沒有用。
+
+### 載入器腳本（`libwin.rpa` → `script.rpyc`）
+
+Ren'Py 啟動腳本本身就把 `data` 列為遊戲目錄候選（`setup.py` 與正版只差版權年份，這是正版行為被利用），所以 `data/libwin.rpa` 被當成遊戲腳本載入。封包內 4 個檔案（`gui`、`options`、`screens`、`script.rpyc`），只有 `script.rpyc` 有惡意程式碼，在 init 階段呼叫 `extract_and_run()`：
+
+1. 讀 `data/` 下第一個點開頭的檔案：Base64 解碼後與腳本內固定字串 XOR，得到 JSON 設定，欄位 `file_nm`（payload 檔名）、`pasw`（payload 金鑰）、`exc_fl`（第二層主程式）、`snd_bx`、`pb_s`、`hash`、`tg_s`、`ct_s`。
+2. **防沙盒**：`snd_bx` 為 false 且 `data/ignore.txt` 不存在時，讀 `HKLM\HARDWARE\DESCRIPTION\System\BIOS` 的 `SystemManufacturer`、`SystemProductName`，含下列任一字串（小寫比對）就 `exit(0)`：
+   virtual, vbox, vmware, vsphere, kvm, qemu, xen, bochs, bhyve, hyper-v, hyperv, parallels, proxmox, citrix, oracle, innotek, docker, nutanix, openstack, kubernetes, vagrant, amazon, ec2, google, azure, aws, digitalocean, digital ocean, linode, vultr, alibaba, tencent, red hat, sandbox, cloud, shadow pc
+3. 以 `pasw` 對 payload 做重複金鑰 XOR，在記憶體內得到 zip。
+4. 寫到 `%TEMP%\tmp-<5 位數字>-<12 碼英數>\`。目錄命名與 Node.js `tmp` 套件的格式相同，容易混進正常暫存目錄。
+   - 有 exe 時，DLL 先以 2–3 碼隨機副檔名寫入，啟動前才改回原名（躲寫入當下的 DLL 掃描）。
+   - 主程式是 BAT 時隨機插入一行 `REM <uuid>`，讓雜湊每次不同。
+   - 每個檔案寫入 `:Zone.Identifier`，內容 `ZoneId=0`（偽裝成本機檔案，繞過 Mark-of-the-Web）。
+5. 依主程式副檔名啟動：`.exe`／`.lnk`／`.bat` 用 `forfiles.exe /p <dir> /m <file> /c "cmd /c call @path"`（間接執行，父程序變成 forfiles）；`.msi` 用 `msiexec /i`；`.ps1` 用 `powershell -ExecutionPolicy Bypass -File`。BAT 需要參數時，傳入以 HMAC-SHA256 依日期算出的通行碼。
+6. 背景執行緒以 `requests.get` 回報 `https://<MAC 位址 12 碼 hex>.pingstatus.click/?id=…&data[hash]=…&tid=…&ctid=…`，參數是設定檔的 `pb_s`、`hash`、`tg_s`、`ct_s`（經自訂編碼）。
+
+這份樣本的設定：`exc_fl` = `3ohD2EbSH.exe`、`snd_bx` = false、`pb_s` = `S_S908_467_6_DLL4_f5_sch163`、`tg_s` = `F9vm8F95`、`ct_s` = `Horny`、`hash` 為 120 碼 hex。`pb_s`／`tg_s`／`ct_s` 推測是散布者、活動與分類代號（未驗證）。
+
+### 第二層：TortoiseSVN DLL 側載
+
+| 檔案 | 大小 | 判斷 |
+|---|---|---|
+| `3ohD2EbSH.exe` | 404,144 | 側載宿主，推測是改名的 TortoiseSVN 程式（**簽章未驗證**） |
+| `libapr_tsvn32.dll` | 3,140,096 | **疑似惡意**：與同組其他 TortoiseSVN DLL 相比大小異常（未驗證） |
+| `libapr_tsvn32zedasimo.dll` | 193,200 | 疑似被改名藏起來的原版 libapr，供 DLL 代理轉呼叫（未驗證） |
+| `libsvn_tsvn32.dll`、`libaprutil_tsvn32.dll`、`intl3_tsvn32.dll`、`libsasl32.dll`、`MSVCP140.dll`、`VCRUNTIME140.dll` | — | TortoiseSVN 與 VC++ 執行期附帶檔 |
+
+與第一次相同的模式：**合法 DLL 名稱後面接一段隨機後綴**（`MovaviTracker` + `eow5`、`libapr_tsvn32` + `zedasimo`）。
+雜湊見 IOC 的 `stage2_unverified_hashes_sha256`：這些檔案可能是合法簽章原檔，放進已知惡意雜湊會誤判真正安裝 TortoiseSVN 的使用者，所以不進掃描比對。
+
+沒有分析的部分：惡意 DLL 的二進位內容；第三層以後要從網路下載，不在誘餌套件裡。
 
 ## MITRE ATT&CK 對照
 
@@ -143,8 +202,13 @@ Resources.resx                 ← 16–17 MB，加密 payload
 | Scheduled Task | T1053.005 | `IndexSyncAgent`、`NetHost` |
 | Masquerading: Match Legitimate Name or Location | T1036.005 | `Microsoft\Windows\Caches`、`Intel`、`Renesas`、`wmp.dll`、`ieframe.dll` |
 | Timestomp | T1070.006 | Renesas / Intel 副本 |
-| Application Layer Protocol: Web | T1071.001 | HTTPS 到 Cloudflare 後的 C2 |
-| Credentials from Web Browsers | T1555.003 | 推測，未觀察到 |
+| Application Layer Protocol: Web | T1071.001 | HTTPS 到 Cloudflare 後的 C2；`pingstatus.click` 回報 |
+| Virtualization/Sandbox Evasion: System Checks | T1497.001 | BIOS 製造商／產品名比對 37 個虛擬化與雲端字串 |
+| Subvert Trust Controls: Mark-of-the-Web Bypass | T1553.005 | 落地檔寫入 `Zone.Identifier` `ZoneId=0` |
+| Indirect Command Execution | T1202 | `forfiles.exe /c "cmd /c call @path"` 啟動第二層 |
+| System Network Configuration Discovery | T1016 | MAC 位址當回報子網域 |
+| Credentials from Web Browsers | T1555.003 | ANY.RUN 單次執行觀察到，未驗證 |
+| Steal Web Session Cookie | T1539 | 推測：感染後帳號在不需密碼的情況下被登入 |
 
 ## 清除步驟（已實際驗證有效）
 
@@ -165,3 +229,6 @@ Resources.resx                 ← 16–17 MB，加密 payload
 4. **大檔開頭全零**（> 50 MB 且前 1 MB 全為 0x00）出現在剛解壓的軟體目錄。
 5. **目錄 mtime 新、內部檔案 mtime 舊**（timestomp），尤其在 `%LOCALAPPDATA%` 下冒充硬體廠商名稱。
 6. **一般使用者無法結束自己帳號下的程序**本身就是強烈的惡意訊號。
+7. **`forfiles.exe` 啟動 `%TEMP%\tmp-*` 底下的程式**，父程序是 Ren'Py／Python。
+8. **新落地檔帶 `Zone.Identifier` 且 `ZoneId=0`**：正常的本機檔案根本沒有這個串流。
+9. 公開沙盒「沒看到異常」不代表無害：這個載入器在虛擬機裡會直接結束。

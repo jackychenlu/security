@@ -17,7 +17,9 @@
 - 對 exe/dll 計算 SHA-256。
 - 用 `xxd`/`head -c` 看檔頭：是否為全零填充、是否為已知格式（`MZ`、`RPA-3.0`、`PK`）。
 - 讀取可讀的文字檔（log、設定、腳本），只讀不執行。
-- 與同套件的「正常版本」比對（本案 `setup.py` 與 `hypnoticthrow.py` 只差一行）。
+- 與同套件的「正常版本」比對（本案 `setup.py` 與 `hypnoticthrow.py` 只差一行）。不用解壓也能比：zip 中央目錄記有每個檔案的 CRC32 與大小，對解壓出來的檔案算 CRC32 就能逐檔比對。
+- 看下載來源：`Get-Content <檔案> -Stream Zone.Identifier` 的 `HostUrl` 記錄下載網址（只記錄，不要連）。
+- 公開沙盒「沒看到異常」不代表無害：本案載入器偵測到虛擬機就直接結束。以雜湊查既有報告時，要比較多份執行結果。
 
 ### 2. 自動啟動位置
 ```
@@ -78,7 +80,8 @@ netstat -ano
 2. 刪除排程、服務、登錄項。
 3. 刪除檔案（注意唯讀屬性）。
 4. 從步驟 2 開始重跑一次全部檢查，並確認清除後沒有新的落地檔（病毒可能有看門狗會重建）。
-5. 輪換所有可能外洩的憑證。
+5. 輪換所有可能外洩的憑證。順序：Email 與瀏覽器同步帳號（可重設其他帳號）→ 金融支付 → 已被盜用的帳號 → 開發與雲端（撤銷 token、SSH key）→ 電信（防補發 SIM）→ 其他。每個網站都要「登出所有裝置」，被竊的 Cookie 才會失效。
+   - 整理清單時，用瀏覽器匯出的密碼 CSV 只輸出網域，並以雜湊分組找出重複使用的密碼，不要把密碼本身印出來；用完立刻刪除 CSV。
 
 ## 誤判白名單（實際排查時確認為正常）
 
@@ -94,3 +97,9 @@ netstat -ano
 | 多個 `python.exe` 程序 | 數量多 | 使用者自己的開發與測試程式。判斷方式：檔案建立時間早於感染時間點、命令列指向使用者專案 |
 | `LockApp.exe` 對外連線 | 鎖定畫面程式連網 | Windows Spotlight 下載鎖定畫面圖片 |
 | 遊戲防作弊保護的程序無法結束 | 符合規則 P5 | Riot Vanguard 等，需白名單 |
+| `%TEMP%\pytest-of-<user>\pytest-<n>\*\sparse.img`（256 MB） | 符合 F1 與 YARA 零填充規則 | 使用者自己的 pytest 測試建立的稀疏檔，路徑在 pytest 暫存目錄下 |
+| `%LOCALAPPDATA%\LineCall\Data\sound\`（3 個檔案全唯讀） | 符合 S6 | LINE 通話的音效檔，安裝時就是唯讀 |
+| `%LOCALAPPDATA%\LINE\bin\<版本>\dbghelp.dll` 未簽章 | 使用者目錄下未簽章 DLL | LINE 隨附，時間早於感染時間點 |
+| `%LOCALAPPDATA%\ms-playwright\chromium*\` 大量未簽章 exe/dll | 使用者目錄下大量未簽章執行檔 | Playwright 下載的測試用 Chromium |
+| `%TEMP%\<GUID>.tmp.js`、`%APPDATA%\Riot Client\electron-log-preload.js` | 暫存目錄下的 .js | Riot Client（Electron）啟動時寫入，同一分鐘產生 |
+| `%TEMP%\tmp-<數字>-<12 碼>\` 目錄 | 與本案落地目錄同格式 | Node.js `tmp` 套件的標準命名，Electron／Node 程式都會產生；要看內容（隨機名 exe + 後綴 DLL、ZoneId=0）才能判斷 |
