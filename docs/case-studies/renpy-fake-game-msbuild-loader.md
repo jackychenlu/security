@@ -135,7 +135,7 @@ Resources.resx                 ← 16–17 MB，加密 payload
 最終 payload 很可能是竊密木馬。ANY.RUN 對同一個 `Setup.exe` 的一次執行觀察到：瀏覽器密碼與 Cookie、加密錢包擴充功能、Discord／Telegram 資料、螢幕截圖、剪貼簿，經 Telegram Bot API 外傳，並加入 Defender 排除、關閉即時防護。**單一來源，未驗證**；同一雜湊的其他沙盒執行沒有看到竊取行為。
 
 本機觀察：
-- 感染隔天 Facebook 帳號在沒有輸入密碼的情況下被登入並自動發訊息，符合 Cookie（工作階段）被竊。
+- 感染隔天有社群帳號在沒有輸入密碼的情況下被登入並自動發訊息，符合 Cookie（工作階段）被竊。
 - Discord `discord_desktop_core/index.js` **沒有**被注入（42 bytes 原版）。
 - 沒有發現新增瀏覽器擴充功能、Run 機碼、啟動資料夾項目、服務、IFEO、WMI 事件訂閱。
 - Defender 排除清單（管理員查詢）沒有惡意項目，即時防護未被關閉。

@@ -3,6 +3,7 @@
   "description": "偽裝 Ren'Py 遊戲的載入器：DLL 側載 → MSI → 假 .NET 專案 + MSBuild 常駐。詳見 docs/case-studies/renpy-fake-game-msbuild-loader.md",
   "family": "unverified",
   "confidence_notes": "雜湊與檔名為實機取得；C2 IP 為 Cloudflare 共用位址，只能當輔助指標。散布站每次下載重新打包：Setup.exe、setup.py 兩次取樣雜湊相同；libwin.rpa 兩次大小相同，但第一次的雜湊沒有記錄，是否固定未驗證；payload 與設定檔每次不同。第二層側載組可能含合法簽章原檔，雜湊放在 stage2_unverified_hashes_sha256，不進掃描比對。",
+  "source": "作者實機感染現場分析與第二次取樣靜態分析；家族歸屬未驗證。network 內的網域/IP 為惡意基礎設施指標，僅供偵測比對，請勿連線；C2 IP 為 Cloudflare 共用位址（low confidence）。",
   "hashes_sha256": [
     { "sha256": "7123e1514b939b165985560057fe3c761440a9fff9783a3b84e861fd2888d4ab", "file": "Setup.exe", "role": "initial loader", "size": 104448 },
     { "sha256": "5a2d8e648e3f4cbdcd32cbd2bb0ba48d10de32fe14042e201a8bb7088cefad79", "file": "setup.py", "role": "loader bootstrap script (near-copy of game .py)", "size": 8944 },

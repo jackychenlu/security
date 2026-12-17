@@ -22,7 +22,7 @@ target\release\aegis.exe rules         # 改了 rules/ 或 iocs/ 後先跑：編
 
 ## 新增或更新案例
 
-用 `/new-case-study`：一個案例要同時改 `docs/case-studies/`、`iocs/*.json`、`rules/yara/`、`docs/detection-heuristics.md`
+新增或更新案例時，一個案例要同時改 `docs/case-studies/`、`iocs/*.json`、`rules/yara/`、`docs/detection-heuristics.md`
 （必要時 `docs/triage-playbook.md` 的誤判白名單），四處用同一個案例名稱，改完跑 `aegis rules` 與 `cargo test`。
 
 ## 慣例
@@ -30,10 +30,3 @@ target\release\aegis.exe rules         # 改了 rules/ 或 iocs/ 後先跑：編
 - 偵測規則標訊號強度（高／中／低）與已知誤判；只有單一來源的推測寫「未驗證」
 - 掃描核心的規則直接讀本 repo 的 `rules/` 與 `iocs/`，改格式要同步改 `crates/aegis-core` 的解析與測試
 - 既有程式碼沒有統一跑過 rustfmt：改檔時不要順手整檔格式化，免得 diff 混進大量格式變動
-
-## 跨專案共用設定
-
-本專案的埠段、Tailscale 入口等整台開發機共用的設定，集中記在 shared-runner repo
-（github.com/nexora-teddy/shared-runner，clone 在與本 repo 同層的 `shared-runner` 目錄），本檔不另存副本：
-`workspace/CLAUDE.md` 是索引，本專案的埠見 `docs/ports.md`、Tailscale 入口見 `docs/tailscale.md`。要新增或改埠、改 tailscale serve／funnel、
-改專案設定裡引用的 tailnet 網址，先照 `docs/change-process.md` 開 PR 申請，合併後才動手。
