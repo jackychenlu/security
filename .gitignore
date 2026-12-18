@@ -1,2 +1,7 @@
 /target/
 .claude/
+.env
+.env.*
+!.env.example
+*.quarantine
+scan-cache.bin

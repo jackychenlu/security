@@ -68,3 +68,12 @@ target\release\aegis.exe hash <檔案>               # SHA-256、Authenticode SH
 ## 免責聲明
 
 本工具是補強型掃描器，不是完整的防毒產品，也不保證能偵測或清除所有惡意程式。偵測規則來自有限案例，可能有誤判與漏判；`clean` 會隔離檔案與停用常駐項目，執行前請先以 `scan` 唯讀檢查並確認清單。請勿取得、執行或散布真實惡意樣本；本 repo 不含任何惡意樣本，只有雜湊與行為紀錄。
+
+## English summary
+
+Threat intelligence, detection rules and triage playbooks from real-world
+malware case analysis, plus Aegis, a Rust scanner (core/CLI/GUI) that
+complements Windows Defender: YARA, hash/path IOCs, persistence checks and
+BYOVD driver checks against LOLDrivers. Cleanup quarantines rather than
+deletes and can be restored. IOC domains/IPs are malicious-infrastructure
+indicators for detection only — do not connect to them. MIT licensed.
