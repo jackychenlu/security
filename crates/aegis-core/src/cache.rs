@@ -13,7 +13,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 掃描邏輯有實質改變（新規則類型、判定方式改變）時手動加一，讓舊快取失效。
-pub const SCAN_LOGIC_VERSION: u32 = 1;
+pub const SCAN_LOGIC_VERSION: u32 = 2;
 const MAX_AGE_SECS: u64 = 7 * 86_400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

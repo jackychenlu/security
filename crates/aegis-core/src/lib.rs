@@ -15,6 +15,7 @@ pub mod scan {
     pub mod files;
     pub mod persistence;
     pub mod processes;
+    pub mod renpy;
 }
 
 pub mod win {
