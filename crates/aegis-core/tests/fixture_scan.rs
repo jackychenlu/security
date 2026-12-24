@@ -17,7 +17,9 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        let base = std::env::temp_dir().join(format!("aegis-e2e-{name}-{}", std::process::id()));
+        // 暫存目錄可能是 8.3 短檔名（例如 RUNNER~1），掃描回報的是長檔名，先轉成一致
+        let temp = aegis_core::env::long_path(&std::env::temp_dir());
+        let base = temp.join(format!("aegis-e2e-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let user = base.join("Users").join("tester");
         let local = user.join("AppData").join("Local");

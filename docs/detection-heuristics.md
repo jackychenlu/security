@@ -126,7 +126,7 @@
 - 本案：第二次取樣的 `data/libwin.rpa` → `script.rpyc` 全部符合。第一次取樣的腳本沒有解開。
 - 實作（`scan/renpy.rs`）：**不可以用 pickle 還原 `.rpyc`**（還原本身就能執行任意程式碼）。在 `.rpa`／`.rpyc` 裡找腳本標頭 `RENPY RPC2`，只解 zlib，再直接比對字串；pickle 裡的字串是連續的 UTF-8，不必解讀 opcode。YARA 直接比對 `.rpa` 看不到這些字串，因為內容是壓縮的。
 - 強度：命中兩組以上，且至少一組是載入器才會用到的（`Zone.Identifier`、BIOS 機碼、`forfiles`）才判高；只有 `subprocess`、連網、解碼隱藏檔這類一般功能時判中，因為正版遊戲可能自己檢查更新。同一個腳本內才合併計算。
-- 限制：沒有 `RENPY RPC2` 標頭的舊格式、超過 512 MB 的封包不檢查；每個區塊最多解開 16 MB。
+- 限制：沒有 `RENPY RPC2` 標頭的舊格式、超過 512 MB 的封包不檢查。每個區塊最多解開 16 MB、每個檔案最多看 10 萬個腳本；超過時沒看完，列為中。
 - 誤判：Ren'Py 引擎自帶的 `renpy/` 原始碼會用 `subprocess`、`ctypes`（文字轉語音、DPI），但那些是 `.py`，不在遊戲的 `.rpa` 裡。引擎的更新程式 `renpy/common/00updater.rpyc` 同時用到 `subprocess` 與 `requests.get`，所以 `renpy\common\` 底下只有一般功能時不列。
 
 ## 網路

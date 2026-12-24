@@ -19,6 +19,10 @@ const CHUNK: usize = 1 << 20;
 /// 單一區塊與整個檔案解壓後的上限，避免解壓縮炸彈。
 const MAX_SLOT_OUTPUT: u64 = 16 << 20;
 const MAX_FILE_OUTPUT: u64 = 512 << 20;
+/// 每個區塊至少算這麼多，否則塞滿空區塊的封包可以讓掃描跑不完。
+const MIN_SLOT_COST: u64 = 4096;
+/// 遠多於真的遊戲會有的腳本數；只是避免塞滿標頭的檔案耗光記憶體。
+const MAX_SCRIPTS: usize = 100_000;
 
 static MAGIC_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new("RENPY RPC2").expect("固定樣式"));
 
@@ -47,19 +51,22 @@ pub fn check_script(path: &Path) -> io::Result<Option<(Severity, String)>> {
     let mut f = File::open(path)?;
     let mut worst: Option<(Severity, String)> = None;
     let mut budget = MAX_FILE_OUTPUT;
-    for at in find_scripts(&mut f)? {
+    let (scripts, mut skipped) = find_scripts(&mut f)?;
+    for at in scripts {
         // 同一個腳本的各區塊是同一份內容的不同階段，合在一起看
         let mut hits = [false; 6];
         for (start, len) in slots(&mut f, at)? {
             let limit = budget.min(MAX_SLOT_OUTPUT);
             if limit == 0 {
+                skipped = true;
                 break;
             }
             f.seek(SeekFrom::Start(at.saturating_add(start)))?;
             let mut text = Vec::new();
             // 資料損壞時用已經解出來的部分繼續比對，不能因為尾端壞掉就放過
             let _ = ZlibDecoder::new(BufReader::new((&mut f).take(len))).take(limit).read_to_end(&mut text);
-            budget -= text.len() as u64;
+            skipped |= text.len() as u64 == limit;
+            budget = budget.saturating_sub((text.len() as u64).max(MIN_SLOT_COST));
             for (hit, (_, _, re)) in hits.iter_mut().zip(SIGNS.iter()) {
                 *hit = *hit || re.is_match(&text);
             }
@@ -76,19 +83,27 @@ pub fn check_script(path: &Path) -> io::Result<Option<(Severity, String)>> {
             worst = Some((severity, format!("Ren'Py 編譯腳本含系統操作程式碼：{}", what.join("、"))));
         }
     }
+    // 塞滿假標頭就能躲過檢查的話，等於沒有檢查；看不完就要說
+    if skipped && worst.is_none() {
+        worst = Some((Severity::Medium, "Ren'Py 腳本大到或多到不合理，只檢查了一部分".into()));
+    }
     Ok(worst)
 }
 
-/// 每個腳本標頭在檔案裡的位置。分段讀，不把整個封包放進記憶體。
-fn find_scripts(f: &mut File) -> io::Result<Vec<u64>> {
+/// 每個腳本標頭在檔案裡的位置，以及是否超過上限而沒有找完。分段讀，不把整個封包放進記憶體。
+fn find_scripts(f: &mut File) -> io::Result<(Vec<u64>, bool)> {
     let mut out = Vec::new();
     let mut buf = Vec::with_capacity(CHUNK + MAGIC.len());
     let mut base = 0u64;
     loop {
         let read = f.by_ref().take(CHUNK as u64).read_to_end(&mut buf)?;
         out.extend(MAGIC_RE.find_iter(&buf).map(|m| base + m.start() as u64));
+        if out.len() > MAX_SCRIPTS {
+            out.truncate(MAX_SCRIPTS);
+            return Ok((out, true));
+        }
         if read == 0 {
-            return Ok(out);
+            return Ok((out, false));
         }
         // 標頭可能剛好被切在兩段之間；留下不足一個標頭的尾巴，不會重複算到
         let drop = buf.len().saturating_sub(MAGIC.len() - 1);
@@ -184,7 +199,7 @@ mod tests {
             rpa.extend(rpyc(&[LOADER]));
             let t = Temp(std::env::temp_dir().join(format!("aegis-renpy-{}-cut{cut}", std::process::id())));
             std::fs::write(&t.0, &rpa).unwrap();
-            assert_eq!(find_scripts(&mut File::open(&t.0).unwrap()).unwrap(), [(CHUNK - cut) as u64], "{cut}");
+            assert_eq!(find_scripts(&mut File::open(&t.0).unwrap()).unwrap(), (vec![(CHUNK - cut) as u64], false), "{cut}");
             assert!(check_script(&t.0).unwrap().is_some(), "{cut}");
         }
     }
@@ -210,6 +225,20 @@ mod tests {
     fn output_is_capped() {
         // 解開有 40 MB；特徵放在上限之後，確認真的只解到上限
         let bomb = "0".repeat(40 << 20) + LOADER;
-        assert_eq!(check("bomb.rpyc", &rpyc(&[&bomb])), None);
+        let (severity, detail) = check("bomb.rpyc", &rpyc(&[&bomb])).unwrap();
+        assert_eq!(severity, Severity::Medium);
+        assert!(detail.contains("只檢查了一部分") && !detail.contains("Zone.Identifier"));
+    }
+
+    #[test]
+    fn archives_stuffed_with_headers_are_bounded_and_reported() {
+        // 標頭數超過上限；真的腳本放在最後面
+        let mut rpa = MAGIC.repeat(MAX_SCRIPTS + 1);
+        rpa.extend(rpyc(&[LOADER]));
+        assert_eq!(check("headers.rpa", &rpa).unwrap().0, Severity::Medium);
+        // 標頭沒超過上限，但每個都指向幾乎沒有內容的區塊
+        let empty = rpyc(&["", "", "", "", "", "", "", "", "", ""]);
+        let many = empty.repeat((MAX_FILE_OUTPUT / MIN_SLOT_COST / 10) as usize + 1);
+        assert_eq!(check("slots.rpa", &many).unwrap().0, Severity::Medium);
     }
 }
