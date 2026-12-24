@@ -17,7 +17,9 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        let base = std::env::temp_dir().join(format!("aegis-e2e-{name}-{}", std::process::id()));
+        // 暫存目錄可能是 8.3 短檔名（例如 RUNNER~1），掃描回報的是長檔名，先轉成一致
+        let temp = aegis_core::env::long_path(&std::env::temp_dir());
+        let base = temp.join(format!("aegis-e2e-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let user = base.join("Users").join("tester");
         let local = user.join("AppData").join("Local");
@@ -239,4 +241,66 @@ fn staged_known_driver_in_user_dir_is_high() {
     assert_eq!(v.severity, Severity::High, "LOLDrivers 中強度加上位置應升為高");
     assert!(v.findings.iter().any(|f| f.rule == "lol:vulnerable"));
     assert!(v.findings.iter().any(|f| f.rule == "D1"));
+}
+
+/// F5：需要真的 NTFS，檔案的替代資料串流才寫得進去。
+#[test]
+fn forged_zone_identifier_is_high() {
+    let fx = Fixture::new("zone");
+    let env = &fx.env;
+    let dl = env.user_profile.join("Downloads");
+    let mark = |name: &str, zone: Option<&str>| {
+        let p = fx.write(&dl, name, b"harmless placeholder");
+        if let Some(z) = zone {
+            let mut stream = p.into_os_string();
+            stream.push(":Zone.Identifier");
+            fs::write(stream, format!("[ZoneTransfer]\r\nZoneId={z}\r\n")).unwrap();
+        }
+    };
+    mark("forged.exe", Some("0"));
+    mark("downloaded.exe", Some("3"));
+    mark("local.exe", None);
+    mark("notes.txt", Some("0"));
+
+    let rules = RuleSet::load(&repo_root(), env).unwrap();
+    let report = run_scan(&rules, env, &files_only(env), &ScanProgress::new());
+    let hits: Vec<_> = report.verdicts.iter().filter(|v| v.findings.iter().any(|f| f.rule == "F5")).collect();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(hits[0].target.display_path().ends_with("forged.exe"));
+    assert_eq!(hits[0].severity, Severity::High);
+}
+
+/// F6：封包裡的編譯腳本。內容只是特徵字串，不是可以執行的腳本。
+#[test]
+fn renpy_loader_script_in_archive_is_high() {
+    use std::io::Write;
+    let rpyc = |text: &str| {
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(text.as_bytes()).unwrap();
+        let z = z.finish().unwrap();
+        let mut out = b"RENPY RPC2".to_vec();
+        for n in [1, 34, z.len() as u32, 0, 0, 0] {
+            out.extend(n.to_le_bytes());
+        }
+        out.extend(z);
+        out
+    };
+    let fx = Fixture::new("renpy");
+    let env = &fx.env;
+    let game = env.user_profile.join(r"Downloads\demo-game");
+    fx.write(&game, r"data\lib.rpa", &rpyc("subprocess :Zone.Identifier fixture text"));
+    fx.write(&game, r"game\script.rpyc", &rpyc("label start"));
+    fx.write(&game, r"game\update.rpyc", &rpyc("subprocess requests.get"));
+    fx.write(&game, r"renpy\common\00updater.rpyc", &rpyc("subprocess requests.get"));
+
+    let rules = RuleSet::load(&repo_root(), env).unwrap();
+    let report = run_scan(&rules, env, &files_only(env), &ScanProgress::new());
+    let mut hits: Vec<_> = report
+        .verdicts
+        .iter()
+        .filter(|v| v.findings.iter().any(|f| f.rule == "F6"))
+        .map(|v| (v.target.display_path().rsplit('\\').next().unwrap().to_string(), v.severity))
+        .collect();
+    hits.sort();
+    assert_eq!(hits, [("lib.rpa".to_string(), Severity::High), ("update.rpyc".to_string(), Severity::Medium)]);
 }

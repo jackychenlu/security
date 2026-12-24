@@ -1,0 +1,20 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    # 掃描器只支援 Windows；替代資料串流、登錄檔、排程的測試都需要真的系統
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo test --workspace --locked
+      # 編譯並檢查 rules/ 與 iocs/
+      - run: cargo run --locked -p aegis-cli -- rules

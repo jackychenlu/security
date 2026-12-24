@@ -4,6 +4,7 @@ use crate::env::{ScanEnv, is_within, is_within_or_eq, norm, strip_prefix_ci};
 use crate::cache::{FileKey, ScanCache, path_id};
 use crate::feeds::DriverFeed;
 use crate::scan::drivers::{MAX_DRIVER_SIZE, match_driver};
+use crate::scan::renpy;
 use std::sync::Arc;
 use crate::finding::{Finding, Severity, Target};
 use crate::progress::{ScanProgress, Stage};
@@ -273,7 +274,33 @@ fn scan_file(path: &Path, size: u64, scanner: &mut yara_x::Scanner<'_>, ctx: &Ct
         }
     }
 
-    if size <= opts.max_yara_size && (opts.full || padded || is_yara_candidate(path, size)) {
+    let executable = is_yara_candidate(path, size);
+    if executable && zone_id(path) == Some(0) {
+        out.push(Finding {
+            rule: "F5".into(),
+            subject: None,
+            severity: Severity::High,
+            target: file_target(),
+            detail: "下載來源標記被寫成 ZoneId=0（本機檔案不會有這個標記，常見於繞過 SmartScreen）".into(),
+        });
+    }
+
+    if renpy::is_script(path) && size <= opts.max_yara_size {
+        match renpy::check_script(path) {
+            // 引擎自帶的更新程式本來就會連網、啟動外部程式
+            Ok(Some((Severity::Medium, _))) if is_renpy_engine(path) => {}
+            Ok(Some((severity, detail))) => {
+                out.push(Finding { rule: "F6".into(), subject: None, severity, target: file_target(), detail })
+            }
+            Ok(None) => {}
+            Err(_) => {
+                ctx.errors.fetch_add(1, Ordering::Relaxed);
+                ok = false;
+            }
+        }
+    }
+
+    if size <= opts.max_yara_size && (opts.full || padded || executable) {
         match scanner.scan_file(path) {
             Ok(results) => {
                 ctx.yara_scanned.fetch_add(1, Ordering::Relaxed);
@@ -322,6 +349,27 @@ fn is_yara_candidate(path: &Path, size: u64) -> bool {
     }
     // 副檔名被改過的 PE 檔
     size <= 32 * MB && has_mz_header(path)
+}
+
+/// 檔案的 `Zone.Identifier` 串流裡的 ZoneId；沒有這個串流（本機檔案）回傳 None。
+fn zone_id(path: &Path) -> Option<u32> {
+    let mut stream = path.as_os_str().to_os_string();
+    stream.push(":Zone.Identifier");
+    let mut text = Vec::new();
+    File::open(stream).ok()?.take(4096).read_to_end(&mut text).ok()?;
+    parse_zone_id(&String::from_utf8_lossy(&text))
+}
+
+fn parse_zone_id(text: &str) -> Option<u32> {
+    text.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        key.trim().eq_ignore_ascii_case("ZoneId").then(|| value.trim().parse().ok())?
+    })
+}
+
+/// 路徑是否在遊戲的 `renpy\common\` 底下（引擎自帶的腳本）。
+fn is_renpy_engine(path: &Path) -> bool {
+    path.parent().is_some_and(|d| norm(d).ends_with(r"\renpy\common"))
 }
 
 fn is_sys(path: &Path) -> bool {
@@ -529,4 +577,25 @@ fn check_tamper(dir: &Path, out: &mut Vec<Finding>) {
 
 fn days(n: u64) -> Duration {
     Duration::from_secs(n * 86_400)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zone_id_parsing() {
+        assert_eq!(parse_zone_id("[ZoneTransfer]\r\nZoneId=0\r\n"), Some(0));
+        assert_eq!(parse_zone_id("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://x.invalid/?ZoneId=0\r\n"), Some(3));
+        assert_eq!(parse_zone_id("[ZoneTransfer]\nzoneid = 0"), Some(0));
+        assert_eq!(parse_zone_id("ZoneId=x"), None);
+        assert_eq!(parse_zone_id(""), None);
+    }
+
+    #[test]
+    fn engine_scripts_are_recognised_by_folder() {
+        assert!(is_renpy_engine(Path::new(r"C:\Games\demo\renpy\common\00updater.rpyc")));
+        assert!(!is_renpy_engine(Path::new(r"C:\Games\demo\game\script.rpyc")));
+        assert!(!is_renpy_engine(Path::new(r"C:\Games\demo\norenpy\common\x.rpyc")));
+    }
 }

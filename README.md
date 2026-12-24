@@ -36,7 +36,9 @@ target\release\aegis.exe hash <檔案>               # SHA-256、Authenticode SH
   - 驅動掃描（BYOVD）：登錄檔的驅動服務、`System32\drivers`、已載入的驅動，用 [LOLDrivers](https://www.loldrivers.io/)（Apache-2.0）的檔案雜湊與 Authenticode 雜湊比對。微軟封鎖清單一季才更新、且為相容性保留部分驅動不擋。惡意＝確定、有漏洞＝中，放在使用者可寫入位置再加一條中（合計升為高）。使用者目錄裡的 `.sys` 也會比對，且不走快取。驅動只回報、不自動隔離，會列出停用服務的指令。
   - 威脅情資存在 `%LOCALAPPDATA%\Aegis\feeds`，掃描前超過一天自動重新下載；下載失敗沿用舊資料並顯示警告，`--offline` 不連網。
 
-- 檢查範圍：YARA、已知雜湊、路徑 IOC、已知常駐目錄，加上 `detection-heuristics.md` 的 F1、F2、S1、S2、S4、S6、P1、P2、P6；常駐點包含排程、Run 機碼、啟動資料夾。
+- 檢查範圍：YARA、已知雜湊、路徑 IOC、已知常駐目錄，加上 `detection-heuristics.md` 的 F1、F2、F5、F6、S1、S2、S4、S6、P1、P2、P6；常駐點包含排程、Run 機碼、啟動資料夾。
+- F5 找出被寫成 `ZoneId=0` 的下載來源標記，也就是把下載來的執行檔偽裝成本機檔案、繞過 SmartScreen 的手法。
+- F6 解開 Ren'Py 的 `.rpa`／`.rpyc`，檢查編譯過的遊戲腳本有沒有系統操作程式碼。只解壓縮後比對字串，不還原 pickle，也不執行腳本。在還沒執行遊戲之前就能掃：`aegis scan --files-only --path <解壓縮後的遊戲目錄>`。
 - 清除一律先隔離（`%LOCALAPPDATA%\Aegis\Quarantine`），檔案加上 `.quarantine` 副檔名；排程與 Run 機碼會備份，可以還原。
 - 清除後會自動複查一次。
 - 增量快取（`%LOCALAPPDATA%\Aegis\scan-cache.bin`）：乾淨且大小、修改時間都沒變的檔案下次跳過。規則檔任何變動、或快取超過 7 天就整份作廢重掃；有命中或讀取失敗的檔案從不快取。`--no-cache` 可強制全掃，只掃 `--path` 時只讀快取、不改寫。
