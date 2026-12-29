@@ -1,8 +1,51 @@
-# security
+<div align="center">
 
-防毒軟體開發用的威脅情資、偵測規則與排查流程。內容來自實機感染案例的分析（案例文件已去除可識別個人的資訊；惡意基礎設施指標保留並標明信心等級）。
+<h1>security 🛡️</h1>
 
-## 目錄
+<p align="center">
+  <img src="https://img.shields.io/badge/%E6%8E%83%E6%8F%8F%E5%99%A8-Aegis%EF%BC%8CRust-b7410e?style=for-the-badge" alt="掃描器: Aegis，Rust">
+  <img src="https://img.shields.io/badge/%E7%B3%BB%E7%B5%B1-Windows-0078d4?style=for-the-badge" alt="系統: Windows">
+  <img src="https://img.shields.io/badge/%E8%A6%8F%E5%89%87-YARA%20%C2%B7%20IOC%20%C2%B7%20%E8%A1%8C%E7%82%BA-b3261e?style=for-the-badge" alt="規則: YARA · IOC · 行為">
+  <img src="https://img.shields.io/badge/%E6%83%A1%E6%84%8F%E6%A8%A3%E6%9C%AC-%E4%B8%8D%E5%90%AB%E4%BB%BB%E4%BD%95%E6%A8%A3%E6%9C%AC-2c7a4b?style=for-the-badge" alt="惡意樣本: 不含任何樣本">
+  <img src="https://img.shields.io/badge/%E6%8E%88%E6%AC%8A-MIT-30363d?style=for-the-badge" alt="授權: MIT">
+</p>
+
+防毒開發用的<b>威脅情資、偵測規則與排查流程</b>，<br>
+再加上一個直接讀這些規則的 Windows 掃描器。
+
+</div>
+
+```mermaid
+flowchart LR
+    A["實機感染案例"] --> B["分析<br>攻擊鏈、時間軸"]
+    B --> C["IOC<br>雜湊、路徑、排程"]
+    B --> D["YARA 規則"]
+    B --> E["行為規則"]
+    B --> F["排查流程<br>誤判白名單"]
+    C --> G["Aegis 掃描器"]
+    D --> G
+    E --> G
+    F --> G
+    G --> H["隔離，可以還原"]
+```
+
+內容來自實機感染案例的分析。案例文件已去除可識別個人的資訊；惡意基礎設施指標保留並標明信心等級。
+
+> [!CAUTION]
+> IOC 裡的網域與 IP 是惡意基礎設施，只供比對，**請勿連線**。這個 repo 不含任何惡意樣本，也請勿取得、執行或散布真實樣本。
+
+## 功能特色 🎯
+
+- [x] **案例分析**：攻擊鏈、時間軸、ATT&CK 對照、清除步驟
+- [x] **機器可讀的 IOC**：雜湊、路徑、路徑正規式、排程、網路
+- [x] **行為規則**都標明來源案例、訊號強度和已知誤判
+- [x] **唯讀掃描**：先看清單，再決定要不要清除
+- [x] **隔離取代刪除**：檔案、排程和 Run 機碼都可以還原
+- [x] **驅動檢查**：用 LOLDrivers 比對有漏洞或惡意的驅動
+- [x] **Defender 檢查**：核心防護設定有沒有打開，只讀不改
+- [x] **命令列和圖形介面**
+
+## 目錄 📁
 
 | 路徑 | 內容 |
 |---|---|
@@ -13,7 +56,49 @@
 | [`iocs/`](iocs/) | 機器可讀的 IOC（JSON）：雜湊、路徑、路徑正規式、排程、網路 |
 | [`rules/yara/`](rules/yara/) | YARA 靜態規則 |
 
-## 掃描器（Rust）
+## 環境需求 📦
+
+| 需要 | 用途 |
+| :-- | :-- |
+| Windows | 執行掃描器 |
+| Rust 和 cargo | 從原始碼編譯 |
+| 網路 | 下載驅動情資；`--offline` 可以不連網 |
+
+只看案例、規則和 IOC 的話，什麼都不用裝。
+
+## 快速開始 🚀
+
+```
+git clone https://github.com/jackychenlu/security.git
+cd security
+cargo build --release
+target\release\aegis.exe scan      # 唯讀掃描，不做任何變更
+```
+
+先看完掃描清單，確認沒有誤判，再執行 `clean`。
+
+## 掃描器怎麼運作 🧭
+
+```mermaid
+flowchart TD
+    S["aegis scan"] --> U["更新 LOLDrivers<br>超過一天才下載"]
+    U --> F["檔案<br>YARA、雜湊、路徑"]
+    U --> P["常駐點<br>排程、Run、啟動資料夾"]
+    U --> D["驅動<br>雜湊比對"]
+    F --> W{"在誤判白名單？"}
+    P --> W
+    D --> R
+    W -->|"是"| N["略過"]
+    W -->|"否"| R["清單<br>附訊號強度"]
+    R --> C["aegis clean<br>強度高以上，先詢問"]
+    C --> Q["隔離區<br>備份排程和機碼"]
+    Q --> V["自動複查一次"]
+    Q -.->|"quarantine restore"| O["還原"]
+```
+
+驅動只回報、不自動隔離，會列出停用服務的指令。
+
+## 掃描器（Rust） 🔧
 
 `crates/aegis-core` 是掃描與清除核心，`crates/aegis-cli` 是命令列程式，`crates/aegis-gui` 是圖形介面。規則直接讀本 repo 的 `rules/` 與 `iocs/`。
 
@@ -46,11 +131,11 @@ target\release\aegis.exe hash <檔案>               # SHA-256、Authenticode SH
 - 誤判白名單在 `rules/allowlist.json`，內容對應 `triage-playbook.md` 的誤判白名單。
 - `cargo test` 包含端到端測試：用無害的假樣本跑完偵測、隔離、複查、還原整條流程。
 
-## 案例
+## 案例 🔬
 
 - [偽裝 Ren'Py 遊戲的 MSBuild 載入器](docs/case-studies/renpy-fake-game-msbuild-loader.md)：DLL 側載 → MSI → 7 份假 .NET 專案 + MSBuild 常駐，使用二進位填充躲避掃描、timestomp、程序防結束；BIOS 字串偵測虛擬機、偽造 ZoneId=0、forfiles 間接執行，散布站每次下載重新打包（Movavi、TortoiseSVN 兩種側載組）。
 
-## 新增案例的慣例
+## 新增案例的慣例 ✍️
 
 1. 案例分析寫在 `docs/case-studies/<描述性名稱>.md`。
 2. IOC 寫在 `iocs/<同名>.json`，欄位沿用現有檔案。
@@ -59,7 +144,25 @@ target\release\aegis.exe hash <檔案>               # SHA-256、Authenticode SH
 5. 排查時確認為正常的項目加進 `triage-playbook.md` 的誤判白名單。
 6. 歸屬未驗證的家族名稱一律標「未驗證」，不要憑單一來源下結論。
 
-## 情資來源與授權
+## 常見問題 🤔
+
+### ❓ 有了它，還需要 Defender 嗎？
+
+需要。它是補 Defender 的缺口，不是取代。
+
+### ❓ 掃出正常的程式
+
+先查 [`docs/triage-playbook.md`](docs/triage-playbook.md) 的誤判白名單。確認沒問題的項目，可以加進 `rules/allowlist.json`。
+
+### ❓ 清除後發現清錯了
+
+用 `quarantine list` 找編號，再用 `quarantine restore <id>` 還原。
+
+### ❓ `health` 顯示「無法檢查」
+
+一般權限讀不到 Defender 的排除清單，請用系統管理員身分執行。
+
+## 情資來源與授權 📝
 
 - 本 repo 的程式碼、案例文件、IOC 與 YARA 規則以 [MIT License](LICENSE) 授權。
 - 案例中的雜湊、路徑與行為來自作者實機感染後的現場分析與第二次取樣的靜態分析；家族歸屬等推測均標「未驗證」。公開沙盒（ANY.RUN、Triage）與 Malwarebytes 報告的說法在案例文件中逐處標明來源，僅作對照引用，未收錄其報告原文。
@@ -67,7 +170,7 @@ target\release\aegis.exe hash <檔案>               # SHA-256、Authenticode SH
 - 驅動威脅情資 [LOLDrivers](https://www.loldrivers.io/)（Apache-2.0）於執行期下載，不隨本 repo 散布；下載資料存放在使用者本機 `%LOCALAPPDATA%\Aegis\feeds`。
 - `docs/open-source-references.md` 列出的第三方專案僅為連結與授權筆記，未收錄其程式碼或規則；引用前請依各專案授權辦理。
 
-## 免責聲明
+## 免責聲明 ⚠️
 
 本工具是補強型掃描器，不是完整的防毒產品，也不保證能偵測或清除所有惡意程式。偵測規則來自有限案例，可能有誤判與漏判；`clean` 會隔離檔案與停用常駐項目，執行前請先以 `scan` 唯讀檢查並確認清單。請勿取得、執行或散布真實惡意樣本；本 repo 不含任何惡意樣本，只有雜湊與行為紀錄。
 
