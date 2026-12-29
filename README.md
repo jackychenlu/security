@@ -10,6 +10,8 @@
   <img src="https://img.shields.io/badge/%E6%8E%88%E6%AC%8A-MIT-30363d?style=for-the-badge" alt="授權: MIT">
 </p>
 
+<h3><a href="README.en.md">English</a> | 繁體中文</h3>
+
 防毒開發用的<b>威脅情資、偵測規則與排查流程</b>，<br>
 再加上一個直接讀這些規則的 Windows 掃描器。
 
@@ -124,7 +126,7 @@ target\release\aegis.exe hash <檔案>               # SHA-256、Authenticode SH
 - 檢查範圍：YARA、已知雜湊、路徑 IOC、已知常駐目錄，加上 `detection-heuristics.md` 的 F1、F2、F5、F6、S1、S2、S4、S6、P1、P2、P6；常駐點包含排程、Run 機碼、啟動資料夾。
 - F5 找出被寫成 `ZoneId=0` 的下載來源標記，也就是把下載來的執行檔偽裝成本機檔案、繞過 SmartScreen 的手法。
 - F6 解開 Ren'Py 的 `.rpa`／`.rpyc`，檢查編譯過的遊戲腳本有沒有系統操作程式碼。只解壓縮後比對字串，不還原 pickle，也不執行腳本。在還沒執行遊戲之前就能掃：`aegis scan --files-only --path <解壓縮後的遊戲目錄>`。
-- 清除一律先隔離（`%LOCALAPPDATA%\Aegis\Quarantine`），檔案加上 `.quarantine` 副檔名；排程與 Run 機碼會備份，可以還原。
+- 清除依序做三件事：先結束清單上的程序，以及從要隔離的檔案或資料夾執行的程序；再備份並移除排程與 Run 機碼；最後把檔案和資料夾移進隔離區（`%LOCALAPPDATA%\Aegis\Quarantine`），檔案加上 `.quarantine` 副檔名。後兩項可以還原，但被結束的程式不會自動重開，還沒存檔的內容會不見。
 - 清除後會自動複查一次。
 - 增量快取（`%LOCALAPPDATA%\Aegis\scan-cache.bin`）：乾淨且大小、修改時間都沒變的檔案下次跳過。規則檔任何變動、或快取超過 7 天就整份作廢重掃；有命中或讀取失敗的檔案從不快取。`--no-cache` 可強制全掃，只掃 `--path` 時只讀快取、不改寫。
 - 命令列掃描時會在同一行顯示階段、檔案數、百分比、預估剩餘時間。
@@ -172,13 +174,4 @@ target\release\aegis.exe hash <檔案>               # SHA-256、Authenticode SH
 
 ## 免責聲明 ⚠️
 
-本工具是補強型掃描器，不是完整的防毒產品，也不保證能偵測或清除所有惡意程式。偵測規則來自有限案例，可能有誤判與漏判；`clean` 會隔離檔案與停用常駐項目，執行前請先以 `scan` 唯讀檢查並確認清單。請勿取得、執行或散布真實惡意樣本；本 repo 不含任何惡意樣本，只有雜湊與行為紀錄。
-
-## English summary
-
-Threat intelligence, detection rules and triage playbooks from real-world
-malware case analysis, plus Aegis, a Rust scanner (core/CLI/GUI) that
-complements Windows Defender: YARA, hash/path IOCs, persistence checks and
-BYOVD driver checks against LOLDrivers. Cleanup quarantines rather than
-deletes and can be restored. IOC domains/IPs are malicious-infrastructure
-indicators for detection only — do not connect to them. MIT licensed.
+本工具是補強型掃描器，不是完整的防毒產品，也不保證能偵測或清除所有惡意程式。偵測規則來自有限案例，可能有誤判與漏判；`clean` 會結束程序、隔離檔案與停用常駐項目，執行前請先以 `scan` 唯讀檢查並確認清單。請勿取得、執行或散布真實惡意樣本；本 repo 不含任何惡意樣本，只有雜湊與行為紀錄。
