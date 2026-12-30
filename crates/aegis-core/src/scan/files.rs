@@ -300,7 +300,7 @@ fn scan_file(path: &Path, size: u64, scanner: &mut yara_x::Scanner<'_>, ctx: &Ct
         }
     }
 
-    if size <= opts.max_yara_size && (opts.full || padded || executable) {
+    if size <= opts.max_yara_size && (opts.full || padded || executable) && !is_own_rule_file(path, rules) {
         match scanner.scan_file(path) {
             Ok(results) => {
                 ctx.yara_scanned.fetch_add(1, Ordering::Relaxed);
@@ -325,6 +325,12 @@ fn scan_file(path: &Path, size: u64, scanner: &mut yara_x::Scanner<'_>, ctx: &Ct
         }
     }
     (out, ok)
+}
+
+/// 內容和這次載入的 YARA 規則檔完全相同。比對內容而不是路徑，別的檔案放進 rules/ 一樣會掃。
+fn is_own_rule_file(path: &Path, rules: &RuleSet) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("yar"))
+        && sha256_file(path).is_ok_and(|h| rules.yara_file_hashes.contains(&h))
 }
 
 /// YARA 規則可用 `filename = "setup.py"` 限定只在特定檔名時算數。

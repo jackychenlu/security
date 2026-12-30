@@ -62,22 +62,25 @@ flowchart LR
 
 | 需要 | 用途 |
 | :-- | :-- |
-| Windows | 執行掃描器 |
-| Rust 和 cargo | 從原始碼編譯 |
+| Windows 10 或 11，64 位元 | 執行掃描器 |
+| Rust 和 cargo | 只有自己編譯時需要 |
 | 網路 | 下載驅動情資；`--offline` 可以不連網 |
 
 只看案例、規則和 IOC 的話，什麼都不用裝。
 
 ## 快速開始 🚀
 
-```
-git clone https://github.com/jackychenlu/security.git
-cd security
-cargo build --release
-target\release\aegis.exe scan      # 唯讀掃描，不做任何變更
+1. 到[最新的 release](https://github.com/jackychenlu/security/releases/latest) 下載 `aegis-windows-x64.zip`。
+2. 把**整個** zip 解壓縮到一個資料夾。`rules` 和 `iocs` 要和程式放在一起，少了就不能掃描。
+3. 點兩下 `aegis-gui.exe` 打開圖形介面，或在那個資料夾打開終端機掃描：
+
+```powershell
+.\aegis.exe scan      # 唯讀掃描，不做任何變更
 ```
 
-先看完掃描清單，確認沒有誤判，再執行 `clean`。
+先看完掃描清單，確認沒有誤判，再執行 `clean`。如果 Windows 或防毒軟體擋下它，請看[常見問題](#-windows-或防毒軟體擋下下載檔)。
+
+規則隨下載檔附上，之後新增的案例要下載新版才會有。想自己編譯，請看[掃描器（Rust）](#掃描器rust-)。
 
 ## 掃描器怎麼運作 🧭
 
@@ -104,7 +107,11 @@ flowchart TD
 
 `crates/aegis-core` 是掃描與清除核心，`crates/aegis-cli` 是命令列程式，`crates/aegis-gui` 是圖形介面。規則直接讀本 repo 的 `rules/` 與 `iocs/`。
 
+下面是自己編譯後的用法。用下載檔的話不用編譯，把 `target\release\` 換成 `.\` 就好。
+
 ```
+git clone https://github.com/jackychenlu/security.git
+cd security
 cargo build --release
 target\release\aegis-gui.exe                       # 圖形介面：進度條、勾選隔離、隔離區還原
 target\release\aegis.exe rules                     # 編譯並檢查規則
@@ -151,6 +158,14 @@ target\release\aegis.exe hash <檔案>               # SHA-256、Authenticode SH
 ### ❓ 有了它，還需要 Defender 嗎？
 
 需要。它是補 Defender 的缺口，不是取代。
+
+### ❓ Windows 或防毒軟體擋下下載檔
+
+下載檔沒有用付費憑證簽章，所以 Windows 不知道是誰做的。檔案由 GitHub 直接用這個 repo 的程式碼編譯，release 裡的 `SHA256SUMS.txt` 列出檢查碼。
+
+- **Windows 已保護您的電腦：** 按 **其他資訊**，再按 **仍要執行**。
+- **[智慧型應用程式控制](https://support.microsoft.com/windows/smart-app-control-faq-285ea03d-fa88-4d56-882e-6698afdb7003)：** 開著時會擋下沒有簽章的程式，也不能只放行其中一個。
+- **防毒軟體誤判：** 掃描器會結束程序、搬動檔案，下載檔裡的規則也寫著惡意程式的特徵，所以可能被誤判。請先核對檢查碼，不放心就自己編譯，不要為了它關掉防毒軟體。
 
 ### ❓ 掃出正常的程式
 

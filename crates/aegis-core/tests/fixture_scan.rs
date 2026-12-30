@@ -199,6 +199,24 @@ fn cache_skips_unchanged_clean_files_and_rescans_changed_ones() {
     assert!(third.verdicts.iter().any(|v| v.target.display_path().ends_with("tool3.exe")));
 }
 
+/// 下載檔常解壓縮在 Downloads，完整掃描不能把自己的規則檔當成惡意程式。
+#[test]
+fn full_scan_skips_own_rule_files_only() {
+    let fx = Fixture::new("own-rules");
+    let env = &fx.env;
+    let own = repo_root().join("rules").join("yara").join("renpy_msbuild_loader.yar");
+    let dir = env.user_profile.join(r"Downloads\aegis\rules\yara");
+    fx.write(&dir, "renpy_msbuild_loader.yar", &fs::read(own).unwrap());
+    fx.write(&dir, "other.yar", WSF_SIGNATURE_TEXT.as_bytes());
+
+    let rules = RuleSet::load(&repo_root(), env).unwrap();
+    let opts = ScanOptions { full: true, ..files_only(env) };
+    let report = run_scan(&rules, env, &opts, &ScanProgress::new());
+    let hits: Vec<_> = report.verdicts.iter().map(|v| v.target.display_path()).collect();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(hits[0].ends_with("other.yar"), "{hits:?}");
+}
+
 #[test]
 fn cancelled_scan_stops_and_does_not_save_cache() {
     let fx = Fixture::new("cancel");

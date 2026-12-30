@@ -74,6 +74,8 @@ pub struct RuleSet {
     pub fingerprint: String,
     pub yara: yara_x::Rules,
     pub yara_rule_count: usize,
+    /// 載入的 YARA 規則檔的 SHA-256。規則檔寫著惡意程式的特徵，`--full` 掃到時不能命中自己。
+    pub yara_file_hashes: HashSet<String>,
     pub hashes: HashMap<String, KnownHash>,
     /// 只對大小相符的檔案算雜湊，避免對整個 AppData 做 SHA-256。
     /// 有任何一筆雜湊沒標大小時為 None，代表要對所有候選檔算雜湊。
@@ -90,7 +92,7 @@ impl RuleSet {
     /// `root` 是 repo 根目錄，底下要有 `rules/yara/`、`iocs/`。
     pub fn load(root: &Path, env: &ScanEnv) -> Result<Self> {
         let yara_dir = root.join("rules").join("yara");
-        let (yara, yara_rule_count) = compile_yara(&yara_dir)?;
+        let (yara, yara_rule_count, yara_file_hashes) = compile_yara(&yara_dir)?;
 
         let mut hashes = HashMap::new();
         let mut sizes = HashSet::new();
@@ -144,6 +146,7 @@ impl RuleSet {
             fingerprint: fingerprint(root)?,
             yara,
             yara_rule_count,
+            yara_file_hashes,
             hashes,
             hash_sizes: all_sized.then_some(sizes),
             path_patterns,
@@ -189,10 +192,12 @@ fn sorted_files(dir: &Path, ext: &str) -> Result<Vec<PathBuf>> {
     Ok(v)
 }
 
-fn compile_yara(dir: &Path) -> Result<(yara_x::Rules, usize)> {
+fn compile_yara(dir: &Path) -> Result<(yara_x::Rules, usize, HashSet<String>)> {
+    use sha2::{Digest, Sha256};
     let files = sorted_files(dir, "yar")?;
     let mut compiler = yara_x::Compiler::new();
     let mut count = 0;
+    let mut file_hashes = HashSet::new();
     for path in &files {
         let src = fs::read_to_string(path).with_context(|| format!("讀取 {}", path.display()))?;
         // 每個檔案一個命名空間，避免不同案例的規則名稱衝突
@@ -203,8 +208,9 @@ fn compile_yara(dir: &Path) -> Result<(yara_x::Rules, usize)> {
             bail!("YARA 規則編譯失敗：\n{e}");
         }
         count += src.matches("\nrule ").count() + usize::from(src.starts_with("rule "));
+        file_hashes.insert(hex::encode(Sha256::digest(src.as_bytes())));
     }
-    Ok((compiler.build(), count))
+    Ok((compiler.build(), count, file_hashes))
 }
 
 /// YARA 規則 meta 的 severity 欄位；沒寫就當中。
