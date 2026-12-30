@@ -13,7 +13,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(name = "aegis", version, about = "Aegis 防毒掃描器")]
 struct Cli {
-    /// 規則所在的 repo 根目錄（含 rules/yara、iocs）。預設自動往上尋找
+    /// 規則所在的資料夾（含 rules/yara、iocs）。預設從目前資料夾和 aegis.exe 的位置往上尋找
     #[arg(long, global = true)]
     rules: Option<PathBuf>,
     #[command(subcommand)]
@@ -310,7 +310,7 @@ fn progress_line(s: &aegis_core::progress::Snapshot) -> String {
 fn load_rules(root: Option<&PathBuf>, env: &ScanEnv) -> Result<RuleSet> {
     let root = match root {
         Some(r) => r.clone(),
-        None => find_repo_root().context("找不到規則目錄，請用 --rules 指定 repo 根目錄")?,
+        None => find_repo_root().context("找不到 rules 和 iocs 資料夾，請和 aegis.exe 放在一起，或用 --rules 指定它們所在的資料夾")?,
     };
     RuleSet::load(&root, env)
 }

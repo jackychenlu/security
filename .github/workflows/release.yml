@@ -1,0 +1,97 @@
+name: release
+# PR 只編譯下載檔並試跑，不會發佈。
+# 推送 v0.1.0 這類標籤時，才會把檔案放進草稿 release；草稿要手動發佈，別人才看得到。
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/release-notes.md
+      - .github/third-party-licenses.py
+      - Cargo.lock
+      - "rules/**"
+      - "iocs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      NAME: aegis-windows-x64
+      # 把 C 執行期編進執行檔，沒裝 Visual C++ 可轉散發套件的電腦也能執行
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo build --release --locked
+      - name: 打包
+        run: |
+          mkdir -p pkg files
+          cp target/release/aegis.exe target/release/aegis-gui.exe pkg/
+          cp -r rules iocs pkg/
+          cp LICENSE pkg/LICENSE.txt
+          python .github/third-party-licenses.py > pkg/THIRD-PARTY-LICENSES.txt
+          if grep -qai 'vcruntime140' pkg/*.exe; then echo "還需要 VCRUNTIME140.dll"; exit 1; fi
+          (cd pkg && 7z a "../files/$NAME.zip" .)
+      # 從這裡開始只用做好的下載檔，放在 repo 以外的資料夾
+      - name: 試跑命令列
+        run: |
+          dir="$RUNNER_TEMP/download" && mkdir "$dir"
+          7z x "-o$dir" "files/$NAME.zip"
+          cd "$dir" && ls -l
+          version="$(./aegis.exe --version | tr -d '\r')" && echo "$version"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then test "$version" = "aegis ${GITHUB_REF_NAME#v}"; fi
+          ./aegis.exe rules
+          ./aegis.exe update
+          ./aegis.exe hash aegis.exe
+          ./aegis.exe health --all
+          # 下載檔裡的規則和程式不能被自己當成惡意程式
+          ./aegis.exe scan --files-only --full --path "$(cygpath -w "$dir")" --json self.json
+          python -c "import json; r = json.load(open('self.json', encoding='utf-8')); assert not r['verdicts'], r['verdicts']"
+          ./aegis.exe scan
+      - name: 試開圖形介面
+        shell: pwsh
+        run: |
+          $app = Start-Process "$env:RUNNER_TEMP\download\aegis-gui.exe" -PassThru
+          foreach ($i in 1..30) { Start-Sleep 1; $app.Refresh(); if ($app.HasExited -or $app.MainWindowTitle) { break } }
+          if ($app.HasExited) { throw "視窗沒有打開，結束代碼 $($app.ExitCode)" }
+          if ($app.MainWindowTitle -ne "Aegis 防毒") { throw "視窗標題是「$($app.MainWindowTitle)」" }
+          Start-Sleep 5; $app.Refresh()
+          if ($app.HasExited -or -not $app.Responding) { throw "視窗打開後停住了" }
+          "視窗「$($app.MainWindowTitle)」正常"
+          $app | Stop-Process
+      - name: 用 Defender 掃描下載檔
+        shell: pwsh
+        run: |
+          Get-MpComputerStatus | Format-List AMServiceEnabled, AntivirusEnabled, AntivirusSignatureLastUpdated
+          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File "$env:RUNNER_TEMP\download" -DisableRemediation
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}
+          path: files/*
+          if-no-files-found: error
+  draft:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd files && sha256sum -- * > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" files/* --draft --verify-tag \
+            --title "Aegis ${GITHUB_REF_NAME#v}" --notes-file .github/release-notes.md

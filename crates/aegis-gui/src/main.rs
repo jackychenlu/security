@@ -77,7 +77,7 @@ impl App {
         install_cjk_font(&cc.egui_ctx);
         let env = ScanEnv::from_system();
         let rules = find_repo_root()
-            .ok_or_else(|| "找不到規則目錄（rules/yara）。請從 repo 內執行".to_string())
+            .ok_or_else(|| "找不到 rules 和 iocs 資料夾。請先把整個下載檔解壓縮，讓它們和程式放在一起".to_string())
             .and_then(|root| RuleSet::load(&root, &env).map_err(|e| format!("{e:#}")))
             .map(Arc::new);
         let mut app = Self {
