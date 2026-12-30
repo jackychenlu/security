@@ -64,22 +64,25 @@ The case files and other documents, and the scanner's own output, are in Traditi
 
 | You need | What for |
 | :-- | :-- |
-| Windows | Running the scanner |
-| Rust and cargo | Building from source |
+| Windows 10 or 11, 64-bit | Running the scanner |
+| Rust and cargo | Only for building it yourself |
 | Internet access | Downloading driver intelligence. `--offline` works without it |
 
 If you only want to read the cases, rules and IOCs, you don't need to install anything.
 
 ## Quick start 🚀
 
-```
-git clone https://github.com/jackychenlu/security.git
-cd security
-cargo build --release
-target\release\aegis.exe scan      # read-only scan, changes nothing
+1. Download `aegis-windows-x64.zip` from the [latest release](https://github.com/jackychenlu/security/releases/latest).
+2. Unpack the **whole** zip into a folder. `rules` and `iocs` have to stay next to the program, or it can't scan.
+3. Double-click `aegis-gui.exe` for the graphical interface, or open a terminal in that folder and scan:
+
+```powershell
+.\aegis.exe scan      # read-only scan, changes nothing
 ```
 
-Read through the list first and make sure there are no false positives. Only then run `clean`.
+Read through the list first and make sure there are no false positives. Only then run `clean`. If Windows or your antivirus blocks it, see [the FAQ](#-windows-or-my-antivirus-blocks-the-download).
+
+The rules come with the download, so cases added later need a newer version. To build it yourself, see [The scanner (Rust)](#the-scanner-rust-).
 
 ## How the scanner works 🧭
 
@@ -106,7 +109,11 @@ Drivers are only reported, never quarantined automatically. The command to disab
 
 `crates/aegis-core` does the scanning and cleaning, `crates/aegis-cli` is the command line program, and `crates/aegis-gui` is the graphical interface. Rules are read straight from this repo's `rules/` and `iocs/`.
 
+The commands below are for a version you built yourself. With the download there is nothing to build, and `.\` takes the place of `target\release\`.
+
 ```
+git clone https://github.com/jackychenlu/security.git
+cd security
 cargo build --release
 target\release\aegis-gui.exe                       # graphical interface: progress bar, choose what to quarantine, restore
 target\release\aegis.exe rules                     # compile and check the rules
@@ -153,6 +160,14 @@ target\release\aegis.exe hash <file>               # SHA-256 and Authenticode SH
 ### ❓ Do I still need Defender?
 
 Yes. This fills gaps that Defender leaves. It doesn't replace it.
+
+### ❓ Windows or my antivirus blocks the download
+
+The files are not signed with a paid certificate, so Windows does not know who made them. GitHub builds them straight from the code in this repo, and `SHA256SUMS.txt` in the release lists the checksum.
+
+- **Windows protected your PC:** choose **More info**, then **Run anyway**.
+- **[Smart App Control](https://support.microsoft.com/windows/smart-app-control-faq-285ea03d-fa88-4d56-882e-6698afdb7003):** when it is on, it blocks unsigned programs and allows no exception for a single one.
+- **A false alarm from your antivirus:** the scanner ends processes and moves files, and the rules in the download describe malware, so it may get flagged. Compare the checksum first, and build it yourself if you're not sure. Don't turn your antivirus off for it.
 
 ### ❓ It flagged a normal program
 
